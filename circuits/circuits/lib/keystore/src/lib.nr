@@ -1,6 +1,7 @@
 use signer::Signer;
 use indexed_merkle_tree::IndexedMerkleTree;
 use merkle::{hash, assert_merkle_leaf_membership};
+pub mod utils;
 
 pub struct Keystore {
     id: Field,

@@ -1,39 +1,39 @@
-use keystore::Keystore;
+use keystore::{Keystore, utils::{get_account, get_account_nullifier}};
 use signer::Signer;
-// use eip712;
+use eip712;
 use merkle::hash;
 use ecrecover::ecrecover;
 
 struct SignerPermission {
     address: Field, // Restrict signer to only update keystore of this address (0 = any)
     chain_id: Field, // 0 = all
-    start_time: u32, // 0 = now
-    expiry_time: u32, // 0 = infinite
+    valid_until: u32, // 0 = infinite
     keystore_root: Field // Restrict signer to only update to this keystore root (0 = any)
 }
 
 // EIP712 struct signed by `eth_address` or keystore signer to register/update account
 // Once registered, only `keystore_root` can be updated
-// struct Account {
-//     id: Field, // multiple IDs can be associated with the same address
-//     eth_address: Field,
-//     admin: Field, // provides another keystore account root access
+// struct AccountConfig {
+//     account: Field,
 //     keystore_root: Field,
-//     chain_id: Field,
 // }
 
-fn get_account_nullifier(id: Field, address: Field, pubkey_x: Field, pubkey_y: Field) -> Field {
-    hash([id, address, pubkey_x, pubkey_y])
-}
+global ACCOUNT_CONFIG_TYPEHASH: [u8; 32] = [0; 32]; // TODO: Compute and set actual typehash
 
-fn get_account(chain_id: Field, id: Field, eth_address: Field, admin: Field) -> Field {
-    let account_id = get_account_id(id, admin);
-    let account = hash([eth_address, account_id]);
-    hash([chain_id, account])
-}
+fn get_eip712_hashed_message(eip712_domain: [u8; 32], struct_typehash: [u8; 32], account: Field, keystore_root: Field) -> [u8; 32] {
+    let account_bytes: [u8; 32] = account.to_be_bytes();
+    let keystore_root_bytes: [u8; 32] = keystore_root.to_be_bytes();
 
-fn get_account_id(id: Field, admin: Field) -> Field {
-    hash([id, admin])
+    // abi.encode(...) for the struct fields, excluding the typehash prefix that
+    // `to_struct_hash` prepends internally.
+    let mut encoded: [u8; 64] = [0; 64];
+    for i in 0..32 {
+        encoded[i] = account_bytes[i];
+        encoded[32 + i] = keystore_root_bytes[i];
+    }
+
+    let struct_hash = eip712::to_struct_hash(struct_typehash, encoded);
+    eip712::hash_typed_data_v4(eip712_domain, struct_hash)
 }
 
 fn register_keystore(
@@ -157,7 +157,7 @@ fn update_keystore(
     // Verify signer permission
     let role_bytes: [u8; 32] = signer_role.to_be_bytes();
     if (enforce_permission) {
-        let hashedPermission = hash([signer_permission.chain_id, signer_permission.start_time as Field, signer_permission.expiry_time as Field, signer_permission.keystore_root]);
+        let hashedPermission = hash([signer_permission.chain_id, signer_permission.valid_until as Field, signer_permission.keystore_root]);
         let hashedPermission_bytes: [u8; 32] = hashedPermission.to_be_bytes();
         for i in 0..20 {
             assert(role_bytes[i + 12] == hashedPermission_bytes[i], "Invalid signer permission");
@@ -165,12 +165,9 @@ fn update_keystore(
         if (signer_permission.address != 0) {
             assert(signer_permission.address == account, "Signer permission address and stealth address do not match");
         }
-        // Check timestamps
-        if (signer_permission.start_time != 0) {
-            assert(signer_permission.start_time <= timestamp, "Signer permission start time is in the future");
-        }
-        if (signer_permission.expiry_time != 0) {
-            assert(signer_permission.expiry_time >= timestamp, "Signer permission expiry time is in the past");
+        // Check validity
+        if (signer_permission.valid_until != 0) {
+            assert(signer_permission.valid_until >= timestamp, "Signer permission valid until is less than timestamp");
         }
         if (signer_permission.chain_id != 0) {
             assert(signer_permission.chain_id == chain_id, "Signer permission chain id and chain id do not match");
@@ -188,6 +185,7 @@ fn update_keystore(
 }
 
 fn main(
+    eip712_domain: [u8; 32],
     is_registering: bool,
     is_admin: bool,
     enforce_permission: pub bool,
@@ -207,7 +205,6 @@ fn main(
     pub_key_x: [u8; 32],
     pub_key_y: [u8; 32],
     signature: [u8; 64],
-    message: [u8; 32],
     signer_scheme: u8,
     signer_role: Field,
     signer_permission: SignerPermission,
@@ -228,13 +225,29 @@ fn main(
     old_nullifier_next_idx: u32,
     old_nullifier_next_value: Field,
     old_nullifier_siblings: [Field; 64],
-) -> pub (Field, Field, Field, Field) {
-    // TODO: Add EIP712 signature validation
-    // Should be a struct usable for both registering and updating
-    // Domain hash should be either a public input from contract or a circuit constant added post-deployment of contract
+) -> pub (Field, Field, Field, Field, Field, Field) {
+    // Compute EIP712 message for account config
+    // Note: Domain hash should be either a public input from contract or a circuit constant added post-deployment of contract
+
+    // Split 256-bit hash into two 128-bit halves for public output
+    // Each half fits safely within the BN254 scalar field
+    let mut eip712_domain_hi_bytes: [u8; 16] = [0; 16];
+    let mut eip712_domain_lo_bytes: [u8; 16] = [0; 16];
+    for i in 0..16 {
+        eip712_domain_hi_bytes[i] = eip712_domain[i];
+        eip712_domain_lo_bytes[i] = eip712_domain[i + 16];
+    }
+    let eip712_domain_hi = Field::from_be_bytes(eip712_domain_hi_bytes);
+    let eip712_domain_lo = Field::from_be_bytes(eip712_domain_lo_bytes);
+    let message = get_eip712_hashed_message(
+        eip712_domain, 
+        ACCOUNT_CONFIG_TYPEHASH, 
+        account, 
+        new_account_root
+    );
     if is_registering {
         // Register keystore
-        let (registry_leaf, nullifier, dummy_nullifier_leaf) = register_keystore(
+        let (registry_leaf, register_nullifier, dummy_update_nullifier) = register_keystore(
             chain_id,
             tree_number,
             id,
@@ -247,10 +260,10 @@ fn main(
             signature,
         );
         let role_bytes: [u8; 32] = signer_role.to_be_bytes();
-        (role_bytes[0] as Field, registry_leaf, dummy_nullifier_leaf, nullifier)
+        (role_bytes[0] as Field, registry_leaf, register_nullifier, dummy_update_nullifier, eip712_domain_hi, eip712_domain_lo)
     } else {
-        // Update keystore (can be either main or sub account)
-        update_keystore(
+        // Update keystore (as account or admin)
+        let (role, registry_leaf, dummy_register_nullifier, update_nullifier) = update_keystore(
             is_admin,
             enforce_permission,
             timestamp, 
@@ -290,6 +303,7 @@ fn main(
             old_nullifier_next_idx,
             old_nullifier_next_value,
             old_nullifier_siblings
-        )
+        );
+        (role, registry_leaf, dummy_register_nullifier, update_nullifier, eip712_domain_hi, eip712_domain_lo)
     }
 }

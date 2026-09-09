@@ -1,34 +1,39 @@
-use poseidon::poseidon2::Poseidon2;
-use keystore::Keystore;
+use keystore::{Keystore, utils::get_account};
 use signer::Signer;
-
-fn hasher<let N: u32>(inputs: [Field; N]) -> Field {
-    Poseidon2::hash(inputs, N)
-}
+use merkle::hash;
 
 fn main(
+    is_admin: bool,
     enforce_permission: pub bool,
-    registry_root: pub Field,
-    nullifier_root: pub Field,
-    hashed_message: pub Field,
-    account_address: Field,
-    blinding_or_sub_account_id: Field, // Allows account to sign privately as a stealth account or on behalf of a registered sub account
+    auth_registry_root: pub Field,
+    auth_nullifier_root: pub Field,
+    hashed_message: [u8; 32],
+    blinding: Field,
+    chain_id: Field,
+    account: Field,
+    id: Field,
+    eth_address: Field,
+    admin: Field,
     pub_key_x: [u8; 32],
     pub_key_y: [u8; 32],
-    signature: [u8; 96],
+    signature: [u8; 64],
     signer_scheme: u8,
     signer_role: Field,
     account_root: Field,
-    account_index: Field,
-    account_siblings: [Field; 20],
+    auth_account_root: Field,
+    auth_account_index: Field,
+    auth_account_siblings: [Field; 20],
+    auth_registry_index: Field,
+    auth_registry_siblings: [Field; 32],
+    auth_nullifier_low_idx: u32,
+    auth_nullifier_low_value: Field,
+    auth_nullifier_next_idx: u32,
+    auth_nullifier_next_value: Field,
+    auth_nullifier_siblings: [Field; 64],
+    registry_root: pub Field,
     registry_index: Field,
     registry_siblings: [Field; 32],
-    nullifier_low_idx: u32,
-    nullifier_low_value: Field,
-    nullifier_next_idx: u32,
-    nullifier_next_value: Field,
-    nullifier_siblings: [Field; 64]
-) -> pub (Field, Field, Field, Field) { // (blinded hash of account, signature nullifier, account ACL role, role permission)
+) -> pub (Field, Field, Field, Field, Field, Field) { // (blinded hash of account, signature nullifier, account ACL role, role permission)
     // Verify signer and account in registry
     let signer = Signer::new(
         pub_key_x, 
@@ -36,33 +41,53 @@ fn main(
         signer_scheme, 
         signer_role
     );
-    let keystore = Keystore::new(
-        account_address,
-        account_root,
-        registry_root,
-        nullifier_root,
-        hasher,
-        hasher
+    let mut auth_account = account;
+    if (is_admin) {
+        // Validate admin of account
+        let computed_account = get_account(chain_id, id, eth_address, admin);
+        assert(computed_account == account, "account address and computed account address mismatch");
+        auth_account = admin;
+
+        // Validate account in registry
+        // Note: No need to check in nullifier tree as admin. That's only for confirming valid keystore signer.
+        let keystore = Keystore::new(account, account_root, registry_root, 0);
+        keystore.verify_account_in_registry(registry_index, registry_siblings)
+    }
+    let auth_keystore = Keystore::new(
+        auth_account,
+        auth_account_root,
+        auth_registry_root,
+        auth_nullifier_root,
     );
-    keystore.verify_signature(
+    auth_keystore.verify_signature(
         signer, 
         signature, 
         hashed_message, 
-        account_index, 
-        account_siblings, 
-        registry_index, 
-        registry_siblings,
-        nullifier_low_idx,
-        nullifier_low_value,
-        nullifier_next_idx,
-        nullifier_next_value,
-        nullifier_siblings
+        auth_account_index, 
+        auth_account_siblings, 
+        auth_registry_index, 
+        auth_registry_siblings,
+        auth_nullifier_low_idx,
+        auth_nullifier_low_value,
+        auth_nullifier_next_idx,
+        auth_nullifier_next_value,
+        auth_nullifier_siblings
     );
-    let mut signature_field = [0; 96];
-    for i in 0..96 {
+
+    // Split 256-bit hash into two 128-bit halves for public output
+    // Each half fits safely within the BN254 scalar field
+    let mut hashed_message_hi: [u8; 16] = [0; 16];
+    let mut hashed_message_lo: [u8; 16] = [0; 16];
+    for i in 0..16 {
+        hashed_message_hi[i] = hashed_message[i];
+        hashed_message_lo[i] = hashed_message[i + 16];
+    }
+
+    let mut signature_field = [0; 64];
+    for i in 0..64 {
         signature_field[i] = signature[i] as Field;
     }
-    let signature_hash = hasher(signature_field);
+    let signature_hash = hash(signature_field);
     let role_bytes: [u8; 32] = signer_role.to_be_bytes();
     let mut permission_bytes = [0; 32];
     if (enforce_permission) {
@@ -71,10 +96,11 @@ fn main(
         }
     }
     let permission: Field = Field::from_be_bytes(permission_bytes);
-    let sig_nullifier = hasher([account_address, blinding_or_sub_account_id, hashed_message, signature_hash]);
-    let mut account_hash = account_address;
-    if (blinding_or_sub_account_id != 0) {
-        account_hash = hasher([account_address, blinding_or_sub_account_id]);
+    let message = std::field::bytes32_to_field(hashed_message);
+    let sig_nullifier = hash([account, blinding, auth_account, message, signature_hash]);
+    let mut account_hash = account;
+    if (blinding != 0) {
+        account_hash = hash([account, blinding]);
     }
-    (account_hash, sig_nullifier, role_bytes[1] as Field, permission)
+    (account_hash, sig_nullifier, role_bytes[1] as Field, permission, Field::from_be_bytes(hashed_message_hi), Field::from_be_bytes(hashed_message_lo))
 }
