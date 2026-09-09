@@ -1,9 +1,27 @@
 {
+  "contracts/lib/account-abstraction": {
+    "rev": "1c6b669d0eea734e09a87e095ba15e076151718a"
+  },
+  "contracts/lib/foundry-huff": {
+    "rev": "7d1ce15ccf92bd68458c7e28e0ae847b64b4fc74"
+  },
+  "contracts/lib/prb-math": {
+    "rev": "29a3c06c709496a8f9775dea115935befc5158a7"
+  },
+  "contracts/lib/safe-singleton-deployer-sol": {
+    "rev": "cf2b89c33fed536c4dd6fef2fb84f39053068868"
+  },
+  "lib/account-abstraction": {
+    "rev": "cc3893bcaf2272c163ce89d5eb9eadb8e6b52db7"
+  },
   "lib/forge-std": {
     "tag": {
       "name": "v1.14.0",
       "rev": "1801b0541f4fda118a10798fd3486bb7051c5dd6"
     }
+  },
+  "lib/foundry-huff": {
+    "rev": "7d1ce15ccf92bd68458c7e28e0ae847b64b4fc74"
   },
   "lib/openzeppelin-contracts": {
     "tag": {
@@ -16,6 +34,18 @@
       "name": "v0.0.5",
       "rev": "8205c97ec4a35a9adb854b70b2c9ba92668d1304"
     }
+  },
+  "lib/poseidon2-evm": {
+    "rev": "66443690cec3efb014566851dc80523cb31f7128"
+  },
+  "lib/prb-math": {
+    "branch": {
+      "name": "release-v4",
+      "rev": "280fc5f77e1b21b9c54013aac51966be33f4a410"
+    }
+  },
+  "lib/safe-singleton-deployer-sol": {
+    "rev": "cf2b89c33fed536c4dd6fef2fb84f39053068868"
   },
   "lib/zk-kit.solidity": {
     "rev": "a171c845ec7fdc50cdd1fe96c14c27d707cdfbed"

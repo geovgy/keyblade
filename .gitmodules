@@ -10,3 +10,19 @@
 [submodule "contracts/lib/poseidon-solidity"]
 	path = contracts/lib/poseidon-solidity
 	url = https://github.com/chancehudson/poseidon-solidity
+[submodule "contracts/lib/account-abstraction"]
+	path = contracts/lib/account-abstraction
+	url = https://github.com/eth-infinitism/account-abstraction
+[submodule "contracts/lib/safe-singleton-deployer-sol"]
+	path = contracts/lib/safe-singleton-deployer-sol
+	url = https://github.com/wilsoncusack/safe-singleton-deployer-sol
+[submodule "contracts/lib/foundry-huff"]
+	path = contracts/lib/foundry-huff
+	url = https://github.com/huff-language/foundry-huff
+[submodule "contracts/lib/prb-math"]
+	path = contracts/lib/prb-math
+	url = https://github.com/PaulRBerg/prb-math
+	branch = release-v4
+[submodule "contracts/lib/poseidon2-evm"]
+	path = contracts/lib/poseidon2-evm
+	url = https://github.com/geovgy/poseidon2-evm
