@@ -7,3 +7,6 @@ authors = [""]
 poseidon = { tag = "v0.1.1", git = "https://github.com/noir-lang/poseidon" }
 keystore = { path = "../../lib/keystore" }
 signer = { path = "../../lib/signer" }
+merkle = { path = "../../lib/merkle" }
+eip712 = { tag = "v0.1.0", git = "https://github.com/geovgy/eip712-noir" }
+ecrecover = { path = "../../lib/ecrecover" }
