@@ -1,0 +1,9 @@
+[package]
+name = "registry_batch_insert"
+type = "bin"
+authors = [""]
+
+[dependencies]
+poseidon = { tag = "v0.1.1", git = "https://github.com/noir-lang/poseidon" }
+imt = { tag = "main", git = "https://github.com/geovgy/indexed-merkle-tree" }
+merkle = { path = "../../lib/merkle_tree_insertions" }
