@@ -54,15 +54,11 @@ export class Signer {
     }
     if (this.scheme === SignerScheme.ECDSA_SECP256K1) {
       const pubkey = concat([toBytes(this.pubkey_x), toBytes(this.pubkey_y)]);
-      console.log("pubkey", pubkey, pubkey.length)
       const hashedPubkey = keccak256(pubkey, 'bytes');
-      console.log("hashedPubkey", hashedPubkey, hashedPubkey.length)
       let address = 0n;
       for (let i = 0; i < 20; i++) {
         address = (address * 256n) + BigInt(hashedPubkey[i + 12]);
       }
-      console.log("expected address", "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266")
-      console.log("address", toHex(address))
       return toHex(address);
     }
     throw new Error("Invalid signer scheme");
@@ -142,4 +138,9 @@ export function formatSignature(signature: Signature, type: 'hex' | 'bytes' = 'h
     return toHex(concat([signature.s, signature.r_or_r8x, signature.v_or_r8y])) as Hex;
   }
   return concat([signature.s, signature.r_or_r8x, signature.v_or_r8y]) as Uint8Array;
+}
+
+export function formatEcdsaSignature(signature: Signature, type: 'hex' | 'bytes' = 'hex'): Hex | Uint8Array {
+  const formatted = concat([signature.r_or_r8x, signature.s]);
+  return type === 'hex' ? toHex(formatted) : formatted;
 }

@@ -3,8 +3,8 @@ import { describe, test, expect, beforeAll } from "bun:test";
 import { type CompiledCircuit } from "@noir-lang/noir_js";
 import stealth_account_w_role_signature_circuit from "../circuits/main/stealth_account_w_role_signature/target/stealth_account_w_role_signature.json"
 import { AccountKeystore, getRegistryLeaf, Registry, RegistryNullifierTree } from "../src";
-import { hexToBytes, pad, toHex } from "viem";
-import { formatSignature, SignerFromPrivateKey, SignerScheme } from "../src/signer";
+import { hexToBytes, pad, toBytes, toHex } from "viem";
+import { formatEcdsaSignature, SignerFromPrivateKey, SignerScheme } from "../src/signer";
 import { SNARK_SCALAR_FIELD } from "../src/utils/constants";
 import { Prover } from "../src/prover-og";
 import { poseidon2Hash } from "@zkpassport/poseidon2";
@@ -20,12 +20,12 @@ import { poseidon2Hash } from "@zkpassport/poseidon2";
 // - @noir-lang/noir_js@1.0.0-beta.1
 
 const address = '0x8b7467AF8A6AAba2FBD254B043aFefD44195Fa9f'
-const messageHash = toHex(BigInt('0x9d447d956f18f06efc4e1fa2b715e6a46fe680d3d35e1ebe90b9d56ad1eddca1') % SNARK_SCALAR_FIELD)
+const messageHash = toHex(BigInt('0x9d447d956f18f06efc4e1fa2b715e6a46fe680d3d35e1ebe90b9d56ad1eddca1') % SNARK_SCALAR_FIELD, { size: 32 })
 
 describe("stealth account with role signature circuit", () => {
   const signer = new SignerFromPrivateKey({
     privateKey: '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80',
-    scheme: SignerScheme.EDDSA_POSEIDON,
+    scheme: SignerScheme.ECDSA_SECP256K1,
     role: pad('0x21030169420', { size: 32, dir: 'right' })
   })
   const chainId = 1
@@ -70,7 +70,7 @@ describe("stealth account with role signature circuit", () => {
   test("generates and verifies a valid proof without blinding", async () => {
     const blinding = 0n
     const signature = await signer.signMessage(messageHash)
-    const formattedSignature = formatSignature(signature, 'bytes') as Uint8Array
+    const formattedSignature = formatEcdsaSignature(signature, 'bytes') as Uint8Array
     const accountProof = account.getMerkleProofOf(signer.signer.toKeystoreLeaf())
     const registryProof = registry.getMerkleProofOf({ address: account.address, root: BigInt(account.root) })
     
@@ -82,28 +82,36 @@ describe("stealth account with role signature circuit", () => {
     })
 
     const inputs = {
+      is_admin: false,
       enforce_permission: true,
-      account_address: account.address,
-      sub_account_id: 0,
-      blinding_or_sub_account_id: blinding.toString(),
-      account_index: (isNaN(accountProof.index) ? 0 : accountProof.index).toString(),
-      account_root: account.root.toString(),
-      account_siblings: accountProof.siblings.map(s => s.toString()),
-      hashed_message: messageHash,
-      pub_key_x: [...hexToBytes(toHex(signer.publicKey[0]))].map(b => b),
-      pub_key_y: [...hexToBytes(toHex(signer.publicKey[1]))].map(b => b),
-      registry_index: (isNaN(registryProof.index) ? 0 : registryProof.index).toString(),
-      registry_root: registryProof.root.toString(),
-      registry_siblings: registryProof.siblings.map(s => s.toString()),
-      nullifier_root: nullifierProof!.root.toString(),
-      nullifier_low_idx: nullifierProof!.leafIdx,
-      nullifier_low_value: nullifierProof!.leaf.value.toString(),
-      nullifier_next_idx: nullifierProof!.leaf.nextIdx.toString(),
-      nullifier_next_value: nullifierProof!.leaf.nextKey.toString(),
-      nullifier_siblings: [...nullifierProof!.siblings.map(s => s.toString()), ...new Array(64 - nullifierProof!.siblings.length).fill("0")],
+      auth_registry_root: registryProof.root.toString(),
+      auth_nullifier_root: nullifierProof!.root.toString(),
+      hashed_message: [...hexToBytes(messageHash)],
+      blinding: blinding.toString(),
+      chain_id: chainId,
+      account: account.address,
+      id: 0,
+      eth_address: address,
+      admin: 0,
+      pub_key_x: [...toBytes(signer.publicKey[0]!, { size: 32 })],
+      pub_key_y: [...toBytes(signer.publicKey[1]!, { size: 32 })],
       signature: [...formattedSignature].map(b => b),
       signer_scheme: signer.signer.scheme,
-      signer_role: signer.signer.role
+      signer_role: signer.signer.role,
+      account_root: account.root.toString(),
+      auth_account_root: account.root.toString(),
+      auth_account_index: (isNaN(accountProof.index) ? 0 : accountProof.index).toString(),
+      auth_account_siblings: accountProof.siblings.map(s => s.toString()),
+      auth_registry_index: (isNaN(registryProof.index) ? 0 : registryProof.index).toString(),
+      auth_registry_siblings: registryProof.siblings.map(s => s.toString()),
+      auth_nullifier_low_idx: nullifierProof!.leafIdx,
+      auth_nullifier_low_value: nullifierProof!.leaf.value.toString(),
+      auth_nullifier_next_idx: nullifierProof!.leaf.nextIdx.toString(),
+      auth_nullifier_next_value: nullifierProof!.leaf.nextKey.toString(),
+      auth_nullifier_siblings: [...nullifierProof!.siblings.map(s => s.toString()), ...new Array(64 - nullifierProof!.siblings.length).fill("0")],
+      registry_root: "0",
+      registry_index: "0",
+      registry_siblings: new Array(32).fill("0"),
     }
 
     const prover = new Prover(stealth_account_w_role_signature_circuit as CompiledCircuit)
@@ -115,7 +123,7 @@ describe("stealth account with role signature circuit", () => {
     // Assert account address is not blinded
     expect(proof.publicInputs[4]).toBe(toHex(BigInt(account.address), { size: 32 }))
     // Assert signature nullifier is not blinded
-    expect(proof.publicInputs[5]).toBe(toHex(poseidon2Hash([BigInt(account.address), 0n, BigInt(messageHash), poseidon2Hash([...formattedSignature].map(b => BigInt(b)))]), { size: 32 }))
+    expect(proof.publicInputs[5]).toBe(toHex(poseidon2Hash([BigInt(account.address), 0n, BigInt(account.address), BigInt(messageHash), poseidon2Hash([...formattedSignature].map(b => BigInt(b)))]), { size: 32 }))
 
     console.time('verify')
     const verified = await prover.verify(proof, { keccak: true })
@@ -126,7 +134,7 @@ describe("stealth account with role signature circuit", () => {
   test("generates and verifies a valid proof with blinding", async () => {
     const blinding = 1234567890n
     const signature = await signer.signMessage(messageHash)
-    const formattedSignature = formatSignature(signature, 'bytes') as Uint8Array
+    const formattedSignature = formatEcdsaSignature(signature, 'bytes') as Uint8Array
     const accountProof = account.getMerkleProofOf(signer.signer.toKeystoreLeaf())
     const registryProof = registry.getMerkleProofOf({ address: account.address, root: BigInt(account.root) })
     
@@ -138,28 +146,36 @@ describe("stealth account with role signature circuit", () => {
     })
 
     const inputs = {
+      is_admin: false,
       enforce_permission: true,
-      account_address: account.address,
-      sub_account_id: 0,
-      blinding_or_sub_account_id: blinding.toString(),
-      account_index: (isNaN(accountProof.index) ? 0 : accountProof.index).toString(),
-      account_root: account.root.toString(),
-      account_siblings: accountProof.siblings.map(s => s.toString()),
-      hashed_message: messageHash,
-      pub_key_x: [...hexToBytes(toHex(signer.publicKey[0]))].map(b => b),
-      pub_key_y: [...hexToBytes(toHex(signer.publicKey[1]))].map(b => b),
-      registry_index: (isNaN(registryProof.index) ? 0 : registryProof.index).toString(),
-      registry_root: registryProof.root.toString(),
-      registry_siblings: registryProof.siblings.map(s => s.toString()),
-      nullifier_root: nullifierProof!.root.toString(),
-      nullifier_low_idx: nullifierProof!.leafIdx,
-      nullifier_low_value: nullifierProof!.leaf.value.toString(),
-      nullifier_next_idx: nullifierProof!.leaf.nextIdx.toString(),
-      nullifier_next_value: nullifierProof!.leaf.nextKey.toString(),
-      nullifier_siblings: [...nullifierProof!.siblings.map(s => s.toString()), ...new Array(64 - nullifierProof!.siblings.length).fill("0")],
+      auth_registry_root: registryProof.root.toString(),
+      auth_nullifier_root: nullifierProof!.root.toString(),
+      hashed_message: [...hexToBytes(messageHash)],
+      blinding: blinding.toString(),
+      chain_id: chainId,
+      account: account.address,
+      id: 0,
+      eth_address: address,
+      admin: 0,
+      pub_key_x: [...toBytes(signer.publicKey[0]!, { size: 32 })],
+      pub_key_y: [...toBytes(signer.publicKey[1]!, { size: 32 })],
       signature: [...formattedSignature].map(b => b),
       signer_scheme: signer.signer.scheme,
-      signer_role: signer.signer.role
+      signer_role: signer.signer.role,
+      account_root: account.root.toString(),
+      auth_account_root: account.root.toString(),
+      auth_account_index: (isNaN(accountProof.index) ? 0 : accountProof.index).toString(),
+      auth_account_siblings: accountProof.siblings.map(s => s.toString()),
+      auth_registry_index: (isNaN(registryProof.index) ? 0 : registryProof.index).toString(),
+      auth_registry_siblings: registryProof.siblings.map(s => s.toString()),
+      auth_nullifier_low_idx: nullifierProof!.leafIdx,
+      auth_nullifier_low_value: nullifierProof!.leaf.value.toString(),
+      auth_nullifier_next_idx: nullifierProof!.leaf.nextIdx.toString(),
+      auth_nullifier_next_value: nullifierProof!.leaf.nextKey.toString(),
+      auth_nullifier_siblings: [...nullifierProof!.siblings.map(s => s.toString()), ...new Array(64 - nullifierProof!.siblings.length).fill("0")],
+      registry_root: "0",
+      registry_index: "0",
+      registry_siblings: new Array(32).fill("0"),
     }
 
     const prover = new Prover(stealth_account_w_role_signature_circuit as CompiledCircuit)
@@ -171,7 +187,7 @@ describe("stealth account with role signature circuit", () => {
     // Assert account address is blinded
     expect(proof.publicInputs[4]).toBe(toHex(poseidon2Hash([BigInt(account.address), blinding]), { size: 32 }))
     // Assert signature nullifier is blinded
-    expect(proof.publicInputs[5]).toBe(toHex(poseidon2Hash([BigInt(account.address), blinding, BigInt(messageHash), poseidon2Hash([...formattedSignature].map(b => BigInt(b)))]), { size: 32 }))
+    expect(proof.publicInputs[5]).toBe(toHex(poseidon2Hash([BigInt(account.address), blinding, BigInt(account.address), BigInt(messageHash), poseidon2Hash([...formattedSignature].map(b => BigInt(b)))]), { size: 32 }))
 
     console.time('verify')
     const verified = await prover.verify(proof, { keccak: true })

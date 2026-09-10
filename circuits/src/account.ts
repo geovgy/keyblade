@@ -1,9 +1,30 @@
 import { type LeanIMTMerkleProof } from "@zk-kit/lean-imt";
 import { IMT } from "@zk-kit/imt";
 import { imtLeafHasher, zeroValue } from "./utils/merkle";
-import { hexToBigInt, toHex, type Address } from "viem";
+import { concat, hexToBigInt, keccak256, toBytes, toHex, type Address, type Hex } from "viem";
 import { Signer } from "./signer";
 import { poseidon2Hash } from "@zkpassport/poseidon2";
+
+const ACCOUNT_CONFIG_TYPEHASH = new Uint8Array(32);
+
+export function getAccount(chainId: bigint, id: bigint, ethAddress: Address, admin: bigint): bigint {
+  const accountId = poseidon2Hash([id, admin]);
+  const account = poseidon2Hash([hexToBigInt(ethAddress), accountId]);
+  return poseidon2Hash([chainId, account]);
+}
+
+export function getAccountConfigMessage(eip712Domain: Hex, account: bigint, keystoreRoot: bigint): Hex {
+  const structHash = keccak256(concat([
+    ACCOUNT_CONFIG_TYPEHASH,
+    toBytes(account, { size: 32 }),
+    toBytes(keystoreRoot, { size: 32 }),
+  ]));
+  return keccak256(concat([
+    toBytes("0x1901"),
+    toBytes(eip712Domain, { size: 32 }),
+    toBytes(structHash, { size: 32 }),
+  ]));
+}
 
 export class AccountKeystore {
   public address: Address;
