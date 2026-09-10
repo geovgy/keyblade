@@ -1,4 +1,4 @@
-use keystore::{Keystore, utils::{get_account, get_account_nullifier}};
+use keystore::{Keystore, utils::{StealthAccount, compute_stealth_address, get_account_nullifier}};
 use signer::Signer;
 use eip712;
 use merkle::hash;
@@ -14,22 +14,25 @@ struct SignerPermission {
 // EIP712 struct signed by `eth_address` or keystore signer to register/update account
 // Once registered, only `keystore_root` can be updated
 // struct AccountConfig {
-//     account: Field,
+//     chain_id: Field,
+//     address: Field,
 //     keystore_root: Field,
 // }
 
 global ACCOUNT_CONFIG_TYPEHASH: [u8; 32] = [0; 32]; // TODO: Compute and set actual typehash
 
-fn get_eip712_hashed_message(eip712_domain: [u8; 32], struct_typehash: [u8; 32], account: Field, keystore_root: Field) -> [u8; 32] {
-    let account_bytes: [u8; 32] = account.to_be_bytes();
+fn get_eip712_hashed_message(eip712_domain: [u8; 32], struct_typehash: [u8; 32], chain_id: Field, address: Field, keystore_root: Field) -> [u8; 32] {
+    let chain_id_bytes: [u8; 4] = chain_id.to_be_bytes();
+    let address_bytes: [u8; 20] = address.to_be_bytes();
     let keystore_root_bytes: [u8; 32] = keystore_root.to_be_bytes();
 
     // abi.encode(...) for the struct fields, excluding the typehash prefix that
     // `to_struct_hash` prepends internally.
-    let mut encoded: [u8; 64] = [0; 64];
+    let mut encoded: [u8; 56] = [0; 56];
     for i in 0..32 {
-        encoded[i] = account_bytes[i];
-        encoded[32 + i] = keystore_root_bytes[i];
+        if i < 4 { encoded[i] = chain_id_bytes[i]; }
+        if i < 20 { encoded[4 + i] = address_bytes[i]; }
+        encoded[24 + i] = keystore_root_bytes[i];
     }
 
     let struct_hash = eip712::to_struct_hash(struct_typehash, encoded);
@@ -41,7 +44,6 @@ fn register_keystore(
     tree_number: Field,
     id: Field,
     eth_address: Field,
-    admin_account: Field,
     account_root: Field,
     message: [u8; 32],
     pub_key_x: [u8; 32],
@@ -51,26 +53,28 @@ fn register_keystore(
     let mut address = ecrecover(pub_key_x, pub_key_y, signature, message);
     assert(address == eth_address, "Invalid ecrecover");
     assert(account_root != 0, "Invalid keystore root");
-    address = get_account(chain_id, id, eth_address, admin_account);
+    if id != 0 {
+        let id_bytes: [u8; 32] = id.to_be_bytes();
+        let eth_address_bytes: [u8; 20] = eth_address.to_be_bytes();
+        address = compute_stealth_address(id_bytes, eth_address_bytes);
+    }
+    let account = hash([chain_id, address]);
     
-    let registry_leaf = hash([address, account_root]);
-    let nullifier = get_account_nullifier(id, address, std::field::bytes32_to_field(pub_key_x), std::field::bytes32_to_field(pub_key_y));
-    let dummy_nullifier_leaf = hash([tree_number, address, nullifier]);
+    let registry_leaf = hash([account, account_root]);
+    let nullifier = get_account_nullifier(id, account, std::field::bytes32_to_field(pub_key_x), std::field::bytes32_to_field(pub_key_y));
+    let dummy_nullifier_leaf = hash([tree_number, account, nullifier]);
     (registry_leaf, nullifier, dummy_nullifier_leaf)
 }
 
 fn update_keystore(
-    is_admin: bool,
     enforce_permission: bool,
     timestamp: u32,
     chain_id: Field, // pub
     tree_number: Field,
     old_registry_root: Field, // pub
     old_nullifier_root: Field, // pub
-    account: Field,
-    id: Field,
-    eth_address: Field,
-    admin: Field,
+    address: Field,
+    admin: Option<StealthAccount>,
     new_account_root: Field,
     old_account_root: Field,
     message: [u8; 32],
@@ -100,13 +104,25 @@ fn update_keystore(
     old_nullifier_next_value: Field,
     old_nullifier_siblings: [Field; 64]
 ) -> (Field, Field, Field, Field) {
+    let account = hash([chain_id, address]);
     let mut auth_account = account;
+    let is_admin = admin.is_some();
+    
+    let old_keystore = Keystore::new(
+        account,
+        old_account_root,
+        old_registry_root,
+        old_nullifier_root
+    );
+    
     if is_admin {
-        let computed_account = get_account(chain_id, id, eth_address, admin);
-        assert(computed_account == account, "account address and computed account address mismatch");
-        auth_account = admin;
+        let id_bytes: [u8; 32] = admin.unwrap().id.to_be_bytes();
+        let addr_bytes: [u8; 20] = admin.unwrap().origin_address.to_be_bytes();
+        let computed_stealth_addr = compute_stealth_address(id_bytes, addr_bytes);
+        assert(address == computed_stealth_addr, "address and computed stealth address mismatch");
+        auth_account = hash([chain_id, admin.unwrap().origin_address]);
     }
-    // let message = hash([chain_id, address, account_root]);
+
     let signer = Signer::new(
         pub_key_x, 
         pub_key_y, 
@@ -163,7 +179,7 @@ fn update_keystore(
             assert(role_bytes[i + 12] == hashedPermission_bytes[i], "Invalid signer permission");
         }
         if (signer_permission.address != 0) {
-            assert(signer_permission.address == account, "Signer permission address and stealth address do not match");
+            assert(signer_permission.address == address, "Signer permission address and address do not match");
         }
         // Check validity
         if (signer_permission.valid_until != 0) {
@@ -187,7 +203,6 @@ fn update_keystore(
 fn main(
     eip712_domain: [u8; 32],
     is_registering: bool,
-    is_admin: bool,
     enforce_permission: pub bool,
     timestamp: pub u32, // pub
     chain_id: pub Field, // pub
@@ -196,10 +211,8 @@ fn main(
     auth_nullifier_root: pub Field, // pub
     old_registry_root: pub Field, // pub
     old_nullifier_root: pub Field, // pub
-    id: Field,
-    account: Field,
-    eth_address: Field,
-    admin: Field,
+    address: Field,
+    admin: Option<StealthAccount>,
     new_account_root: Field, // new account root to be registered/updated to
     old_account_root: Field, // old account root to be updated from
     pub_key_x: [u8; 32],
@@ -241,18 +254,25 @@ fn main(
     let eip712_domain_lo = Field::from_be_bytes(eip712_domain_lo_bytes);
     let message = get_eip712_hashed_message(
         eip712_domain, 
-        ACCOUNT_CONFIG_TYPEHASH, 
-        account, 
+        ACCOUNT_CONFIG_TYPEHASH,
+        chain_id,
+        address, 
         new_account_root
     );
     if is_registering {
+        let mut id = 0;
+        let mut eth_address = address;
+        if admin.is_some() {
+            let stealth_account = admin.unwrap();
+            id = stealth_account.id;
+            eth_address = stealth_account.origin_address;
+        }
         // Register keystore
         let (registry_leaf, register_nullifier, dummy_update_nullifier) = register_keystore(
             chain_id,
             tree_number,
             id,
             eth_address,
-            admin,
             new_account_root,
             message,
             pub_key_x,
@@ -264,16 +284,13 @@ fn main(
     } else {
         // Update keystore (as account or admin)
         let (role, registry_leaf, dummy_register_nullifier, update_nullifier) = update_keystore(
-            is_admin,
             enforce_permission,
             timestamp, 
             chain_id, 
             tree_number, 
             old_registry_root, 
             old_nullifier_root, 
-            account, 
-            id,
-            eth_address,
+            address, 
             admin,
             new_account_root, 
             old_account_root,

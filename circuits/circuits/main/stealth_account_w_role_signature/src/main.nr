@@ -1,19 +1,16 @@
-use keystore::{Keystore, utils::get_account};
+use keystore::{Keystore, utils::{StealthAccount, compute_stealth_address}};
 use signer::Signer;
 use merkle::hash;
 
 fn main(
-    is_admin: bool,
     enforce_permission: pub bool,
     auth_registry_root: pub Field,
     auth_nullifier_root: pub Field,
     hashed_message: [u8; 32],
     blinding: Field,
     chain_id: Field,
-    account: Field,
-    id: Field,
-    eth_address: Field,
-    admin: Field,
+    address: Field,
+    admin: Option<StealthAccount>,
     pub_key_x: [u8; 32],
     pub_key_y: [u8; 32],
     signature: [u8; 64],
@@ -41,12 +38,16 @@ fn main(
         signer_scheme, 
         signer_role
     );
+    let account = hash([chain_id, address]);
     let mut auth_account = account;
-    if (is_admin) {
+    if admin.is_some() {
+        let id: [u8; 32] = admin.unwrap().id.to_be_bytes();
+        let eth_address = admin.unwrap().origin_address;
+        let addr_bytes: [u8; 20] = eth_address.to_be_bytes();
         // Validate admin of account
-        let computed_account = get_account(chain_id, id, eth_address, admin);
-        assert(computed_account == account, "account address and computed account address mismatch");
-        auth_account = admin;
+        let computed_stealth_addr = compute_stealth_address(id, addr_bytes);
+        assert(computed_stealth_addr == address, "account address and computed account address mismatch");
+        auth_account = hash([chain_id, eth_address]);
 
         // Validate account in registry
         // Note: No need to check in nullifier tree as admin. That's only for confirming valid keystore signer.
