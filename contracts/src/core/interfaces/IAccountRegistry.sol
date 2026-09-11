@@ -7,21 +7,15 @@ interface IAccountRegistry {
     event AccountSet(
         uint256 indexed treeNumber, 
         uint256 indexed registryLeaf, 
-        uint256 nullifier, 
-        uint256 nullifierHash
-    );
-    event AccountPending(
-        uint256 indexed pendingIndex,
-        uint256 indexed treeNumber,
-        uint256 indexed registryLeaf,
-        uint256 nullifier,
-        uint256 nullifierHash
+        uint256 updNullifier, 
+        uint256 regNullifier
     );
     event BatchInsertion(
         uint256 indexed treeNumber, 
         uint256 indexed startIndex, 
-        uint256[] leaves, 
-        uint256[] subtrees
+        uint256[] registryLeaves,
+        uint256[] updNullifiers,
+        uint256[] regNullifiers
     );
     event RootsUpdated(
         uint256 indexed treeNumber, 
@@ -42,7 +36,9 @@ interface IAccountRegistry {
 
     function broadcastRoots(uint256 treeNumber) external;
 
-    function setAccount(AccountEntry calldata entry, bytes calldata proof, bool addToBatch) external;
+    function setAccount(AccountEntry calldata entry, bytes calldata proof) external;
+
+    function setAccountNow(AccountEntry calldata entry, bytes calldata proof, uint256 lowNullifierIndex) external;
 
     function setAccountBatch(BatchInsertionEntry calldata batch, bytes calldata proof) external;
 

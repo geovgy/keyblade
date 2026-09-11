@@ -64,13 +64,15 @@ contract FuzzAccountRegistryTest is Test {
             treeNumber: 0,
             registryRoot: oldRegistryRoot,
             nullifierRoot: oldNullifierRoot,
+            authRegistryRoot: oldRegistryRoot,
+            authNullifierRoot: oldNullifierRoot,
             registryLeaf: registryLeaf,
-            nullifier: nullifier,
-            nullifierHash: nullifierHash,
+            updNullifier: nullifier,
+            regNullifier: nullifierHash,
             timestamp: block.timestamp
         });
         vm.expectEmit();
-        emit AccountRegistry.AccountSet(0, registryLeaf, nullifier, nullifierHash);
+        emit AccountRegistry.AccountSet(0, 0, registryLeaf, nullifier, nullifierHash, false, 0);
         // registry.setAccount(entry, bytes(""), false);
         registry.setAccountNow(entry, bytes(""), 0);
 

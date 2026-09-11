@@ -66,22 +66,17 @@ contract AccountRegistry {
 
     event AccountSet(
         uint256 indexed treeNumber, 
+        uint256 indexed registryIndex,
         uint256 indexed registryLeaf, 
-        uint256 nullifier, 
-        uint256 regNullifier
-    );
-    event AccountPending(
-        uint256 indexed pendingIndex,
-        uint256 indexed treeNumber,
-        uint256 indexed registryLeaf,
-        uint256 nullifier,
-        uint256 regNullifier
+        uint256 updNullifier, 
+        uint256 regNullifier,
+        bool inBatch,
+        uint256 batchStartIndex
     );
     event BatchInsertion(
         uint256 indexed treeNumber, 
         uint256 indexed startIndex, 
-        uint256[] leaves, 
-        uint256[] subtrees
+        uint256 batchSize
     );
     event RootsUpdated(
         uint256 indexed treeNumber, 
@@ -125,13 +120,58 @@ contract AccountRegistry {
         emit RootsUpdated(treeNumber, _trees[treeNumber].root(), _nullifierTrees[treeNumber].root, block.chainid, block.timestamp);
     }
 
+    function setAccount(AccountEntry calldata entry, bytes calldata proof) external {
+        require(block.timestamp > batchOnlyDeadline, "Batch only mode is active");
+        _verifyAccountEntry(entry, proof);
+        _regNullifiers[entry.regNullifier] = true;
+        (uint256 treeNumber, uint256 newRegistryRoot, uint256 newNullifierRoot) = _insert(entry.registryLeaf, entry.updNullifier, 0, false);
+        uint256 registryLeafIndex = _trees[treeNumber].size - 1;
+        emit RootsUpdated(
+            treeNumber, 
+            newRegistryRoot, 
+            newNullifierRoot, 
+            block.chainid, 
+            block.timestamp
+        );
+        emit AccountSet(
+            treeNumber, 
+            registryLeafIndex,
+            entry.registryLeaf, 
+            entry.updNullifier, 
+            entry.regNullifier,
+            false,
+            0
+        );
+
+        // Add a buffer period for only batch insertions if the minimum batch size is reached
+        uint256 pendingBatchSize = _pendingIndex - _currentBatchStartIndex;
+        if (pendingBatchSize >= minimumBatchSize) {
+            batchOnlyDeadline = block.timestamp + BATCH_ONLY_DURATION;
+        }
+    }
+
     function setAccountNow(AccountEntry calldata entry, bytes calldata proof, uint256 lowNullifierIndex) external {
         require(block.timestamp > batchOnlyDeadline, "Batch only mode is active");
         _verifyAccountEntry(entry, proof);
         _regNullifiers[entry.regNullifier] = true;
-        (uint256 treeNumber, uint256 newRegistryRoot, uint256 newNullifierRoot) = _insert(entry.registryLeaf, entry.updNullifier, lowNullifierIndex);
-        emit RootsUpdated(treeNumber, newRegistryRoot, newNullifierRoot, block.chainid, block.timestamp);
-        emit AccountSet(treeNumber, entry.registryLeaf, entry.updNullifier, entry.regNullifier);
+        (uint256 treeNumber, uint256 newRegistryRoot, uint256 newNullifierRoot) = _insert(entry.registryLeaf, entry.updNullifier, lowNullifierIndex, true);
+        uint256 registryLeafIndex = _trees[treeNumber].size - 1;
+        emit RootsUpdated(
+            treeNumber, 
+            newRegistryRoot, 
+            newNullifierRoot, 
+            block.chainid, 
+            block.timestamp
+        );
+        emit AccountSet(
+            treeNumber, 
+            registryLeafIndex,
+            entry.registryLeaf, 
+            entry.updNullifier, 
+            entry.regNullifier,
+            false,
+            0
+        );
 
         // Add a buffer period for only batch insertions if the minimum batch size is reached
         uint256 pendingBatchSize = _pendingIndex - _currentBatchStartIndex;
@@ -157,18 +197,36 @@ contract AccountRegistry {
         require(batchVerifier.verify(proof, inputs), "Invalid proof");
         
         // Insert into trees
-        _insertBatch(batch, registryLeaves);
+        (
+            uint256 treeNumber,
+            BatchInsertionResult memory result
+        ) = _insertBatch(batch, registryLeaves);
 
         for (uint256 i; i < batch.entries.length; i++) {
             emit AccountSet(
-                _currentTreeNumber, 
+                treeNumber, 
+                result.startIndex + i,
                 batch.entries[i].registryLeaf, 
                 batch.entries[i].updNullifier, 
-                batch.entries[i].regNullifier
+                batch.entries[i].regNullifier,
+                true,
+                result.startIndex
             );
         }
 
-        emit RootsUpdated(_currentTreeNumber, _trees[_currentTreeNumber].root(), _nullifierTrees[_currentTreeNumber].root, block.chainid, block.timestamp);
+        emit BatchInsertion(
+            treeNumber,
+            result.startIndex,
+            batchSize
+        );
+
+        emit RootsUpdated(
+            treeNumber, 
+            result.newRegistryRoot, 
+            result.newNullifierRoot, 
+            block.chainid, 
+            block.timestamp
+        );
 
         // Add a buffer period for only batch insertions if the minimum batch size is reached
         uint256 pendingBatchSize = _pendingIndex - _currentBatchStartIndex;
@@ -241,49 +299,55 @@ contract AccountRegistry {
         inputs[inputLength - 1] = eip712DomainLo;
     }
 
+    struct BatchInsertionResult {
+        uint256 startIndex; 
+        uint256 newRegistryRoot;
+        uint256 newNullifierRoot; 
+        uint256[] updatedNullifierLeaves; 
+        uint256[] newNullifierLeaves;
+    }
+
     function _insertBatch(
         BatchInsertionEntry calldata batch,
         uint256[] memory newRegistryLeaves
-    ) internal returns (uint256 newNullifierRoot, uint256[] memory updatedNullifierLeaves, uint256[] memory newNullifierLeaves) {
+    ) internal returns (
+        uint256 treeNumber,
+        BatchInsertionResult memory result
+    ) {
         if (_isRegistryTreeFull()) {
-            _createTree();
-            _trees[_currentTreeNumber].insertMany(newRegistryLeaves);
-            (newNullifierRoot, updatedNullifierLeaves, newNullifierLeaves) = _nullifierTrees[_currentTreeNumber].insertBatch(
-                batch.lowNullifierIndices,
-                batch.newNullifierNodes
-            );
-        } else {
-            uint256 oldRoot = _trees[_currentTreeNumber].root();
-            uint256 oldNullifierRoot = _nullifierTrees[_currentTreeNumber].root;
-            _trees[_currentTreeNumber].insertMany(newRegistryLeaves);
-            (newNullifierRoot, updatedNullifierLeaves, newNullifierLeaves) = _nullifierTrees[_currentTreeNumber].insertBatch(
-                batch.lowNullifierIndices,
-                batch.newNullifierNodes
-            );
-            _pastRegistryRoots[_currentTreeNumber][oldRoot] = block.timestamp;
-            _pastNullifierRoots[_currentTreeNumber][oldNullifierRoot] = block.timestamp;
+            _createTree();    
         }
+        treeNumber = _currentTreeNumber;
+        result.startIndex = _trees[treeNumber].size;
+        uint256 oldRoot = _trees[treeNumber].root();
+        uint256 oldNullifierRoot = _nullifierTrees[treeNumber].root;
+        result.newRegistryRoot = _trees[treeNumber].insertMany(newRegistryLeaves);
+        (result.newNullifierRoot, result.updatedNullifierLeaves, result.newNullifierLeaves) = _nullifierTrees[treeNumber].insertBatch(
+            batch.lowNullifierIndices,
+            batch.newNullifierNodes
+        );
+        _pastRegistryRoots[treeNumber][oldRoot] = block.timestamp;
+        _pastNullifierRoots[treeNumber][oldNullifierRoot] = block.timestamp;
     }
 
     function _insert(
         uint256 registryLeaf,
         uint256 nullifier,
-        uint256 lowNullifierIndex
+        uint256 lowNullifierIndex,
+        bool hasLowNullifier
     ) internal returns (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) {
-        treeNumber = _currentTreeNumber;
         if (_isRegistryTreeFull()) {
             _createTree();
-            treeNumber = _currentTreeNumber;
-            registryRoot = _trees[treeNumber].insert(registryLeaf);
-            nullifierRoot = _nullifierTrees[treeNumber].insertAt(lowNullifierIndex, nullifier, nullifier);
-        } else {
-            uint256 oldRoot = _trees[treeNumber].root();
-            uint256 oldNullifierRoot = _nullifierTrees[treeNumber].root;
-            registryRoot = _trees[treeNumber].insert(registryLeaf);
-            nullifierRoot = _nullifierTrees[treeNumber].insertAt(lowNullifierIndex, nullifier, nullifier);
-            _pastRegistryRoots[treeNumber][oldRoot] = block.timestamp;
-            _pastNullifierRoots[treeNumber][oldNullifierRoot] = block.timestamp;
         }
+        treeNumber = _currentTreeNumber;
+        uint256 oldRoot = _trees[treeNumber].root();
+        uint256 oldNullifierRoot = _nullifierTrees[treeNumber].root;
+        registryRoot = _trees[treeNumber].insert(registryLeaf);
+        nullifierRoot = hasLowNullifier ?
+            _nullifierTrees[treeNumber].insertAt(lowNullifierIndex, nullifier, nullifier)
+            : _nullifierTrees[treeNumber].insert(nullifier, nullifier);
+        _pastRegistryRoots[treeNumber][oldRoot] = block.timestamp;
+        _pastNullifierRoots[treeNumber][oldNullifierRoot] = block.timestamp;
     }
 
     function roots(uint256 treeNumber) public view returns (uint256 registryRoot, uint256 nullifierRoot) {

@@ -125,14 +125,24 @@ contract AccountRegistryTest is BaseTest {
             treeNumber: 0,
             registryRoot: registryRoot,
             nullifierRoot: nullifierRoot,
+            authRegistryRoot: registryRoot,
+            authNullifierRoot: nullifierRoot,
             registryLeaf: hashedAccountAndKeystoreRoot,
-            nullifier: nullifier,
-            nullifierHash: nullifierHash,
+            updNullifier: nullifier,
+            regNullifier: nullifierHash,
             timestamp: block.timestamp
         });
         bytes memory proof = bytes("");
         vm.expectEmit();
-        emit AccountRegistry.AccountSet(0, hashedAccountAndKeystoreRoot, nullifier, nullifierHash);
+        emit AccountRegistry.AccountSet(
+            0, 
+            0,
+            hashedAccountAndKeystoreRoot, 
+            nullifier, 
+            nullifierHash,
+            false,
+            0
+        );
         // registry.setAccount(entry, proof, addToBatch);
         registry.setAccountNow(entry, proof, 0);
 
@@ -161,6 +171,7 @@ contract AccountRegistryTest is BaseTest {
         bytes memory proof = bytes("");
         (, uint256 registryRoot, uint256 nullifierRoot) = registry.currentTrees();
         AccountEntry memory entry;
+        AccountEntry[] memory batchEntries = new AccountEntry[](4);
         for (uint256 i; i < 4; i++) {
             uint256 hashedAccountAndKeystoreRoot = i;
             uint256 nullifier = i + 2; // for simplifying indexed merkle tree batch insertion
@@ -170,14 +181,14 @@ contract AccountRegistryTest is BaseTest {
                 treeNumber: 0,
                 registryRoot: registryRoot,
                 nullifierRoot: nullifierRoot,
+                authRegistryRoot: registryRoot,
+                authNullifierRoot: nullifierRoot,
                 registryLeaf: hashedAccountAndKeystoreRoot,
-                nullifier: nullifier,
-                nullifierHash: nullifierHash,
+                updNullifier: nullifier,
+                regNullifier: nullifierHash,
                 timestamp: block.timestamp
             });
-            vm.expectEmit();
-            emit AccountRegistry.AccountPending(i, 0, hashedAccountAndKeystoreRoot, nullifier, nullifierHash);
-            registry.setAccount(entry, proof);
+            batchEntries[i] = entry;
 
             // Set mock tree leaves
             tree.insert(hashedAccountAndKeystoreRoot);
@@ -189,9 +200,11 @@ contract AccountRegistryTest is BaseTest {
             treeNumber: 0,
             registryRoot: registryRoot,
             nullifierRoot: nullifierRoot,
+            authRegistryRoot: registryRoot,
+            authNullifierRoot: nullifierRoot,
             registryLeaf: 12345,
-            nullifier: 1,
-            nullifierHash: poseidon2.hash([uint256(10), 67890]),
+            updNullifier: 1,
+            regNullifier: poseidon2.hash([uint256(10), 67890]),
             timestamp: block.timestamp
         });
         registry.setAccountNow(entry, proof, 0);
@@ -199,15 +212,6 @@ contract AccountRegistryTest is BaseTest {
 
         vm.expectRevert("Batch only mode is active");
         registry.setAccountNow(entry, proof, 0);
-
-        uint256[] memory newRegistrySubtrees = new uint256[](treeDepth * 2);
-        uint256[] memory siblings = new uint256[](treeDepth);
-        for (uint256 i; i < treeDepth * 2; i += 2) {
-            newRegistrySubtrees[i] = tree.lastSubtrees[i][0];
-            newRegistrySubtrees[i + 1] = tree.lastSubtrees[i][1];
-            siblings[i / 2] = poseidon2.hash([newRegistrySubtrees[i], newRegistrySubtrees[i + 1]]);
-        }
-        uint256 newRegistrySubtreeHash = poseidon2.hash(siblings);
 
         uint256[] memory lowNullifierIndices = new uint256[](4);
         Node[] memory newNullifierNodes = new Node[](4);
@@ -217,17 +221,13 @@ contract AccountRegistryTest is BaseTest {
         }
         
         BatchInsertionEntry memory batch = BatchInsertionEntry({
-            size: 4,
-            newRegistryRoot: tree.root,
-            newRegistrySubtreeHash: newRegistrySubtreeHash,
-            newRegistrySubtrees: newRegistrySubtrees,
+            entries: batchEntries,
             lowNullifierIndices: lowNullifierIndices,
             newNullifierNodes: newNullifierNodes
         });
 
-        uint256[] memory newRegistryLeaves = tree.getLeaves();
         vm.expectEmit();
-        emit AccountRegistry.BatchInsertion(0, 0, newRegistryLeaves, newRegistrySubtrees);
+        emit AccountRegistry.BatchInsertion(0, 1, 4);
         registry.setAccountBatch(batch, proof);
     }
 
@@ -251,9 +251,11 @@ contract AccountRegistryTest is BaseTest {
             treeNumber: 0,
             registryRoot: registryRoot,
             nullifierRoot: root,
+            authRegistryRoot: registryRoot,
+            authNullifierRoot: root,
             registryLeaf: hashedAccountAndKeystoreRoot,
-            nullifier: nullifier,
-            nullifierHash: nullifierHash,
+            updNullifier: nullifier,
+            regNullifier: nullifierHash,
             timestamp: block.timestamp
         });
         registry.setAccountNow(entry, bytes(""), 0);
