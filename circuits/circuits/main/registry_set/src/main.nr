@@ -203,9 +203,9 @@ fn update_keystore(
 fn main(
     eip712_domain: [u8; 32],
     is_registering: bool,
-    enforce_permission: pub bool,
-    timestamp: pub u32, // pub
     chain_id: pub Field, // pub
+    timestamp: pub u32, // pub
+    enforce_permission: pub bool,
     tree_number: pub Field,
     auth_registry_root: pub Field, // pub
     auth_nullifier_root: pub Field, // pub
