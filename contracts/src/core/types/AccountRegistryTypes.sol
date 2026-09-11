@@ -9,18 +9,17 @@ struct AccountEntry {
     uint256 treeNumber;
     uint256 registryRoot;
     uint256 nullifierRoot;
+    uint256 authRegistryRoot;
+    uint256 authNullifierRoot;
     uint256 registryLeaf;
-    uint256 nullifier;
-    uint256 nullifierHash;
+    uint256 updNullifier;
+    uint256 regNullifier;
 }
 
 struct BatchInsertionEntry {
-    uint256 size;
-    uint256 newRegistryRoot;
-    uint256 newRegistrySubtreeHash;
-    uint256[] newRegistrySubtrees;
-    uint256[] lowNullifierIndices;
+    AccountEntry[] entries;
     Node[] newNullifierNodes;
+    uint256[] lowNullifierIndices;
 }
 
 struct RegistrySignals {

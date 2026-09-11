@@ -33,6 +33,8 @@ contract AccountRegistry {
     uint8 internal constant MERKLE_DEPTH = 32;
     uint256 public constant ROOT_VALIDITY_DURATION = 300000; // 5 minutes
     uint256 public constant BATCH_ONLY_DURATION = 3; // 3 seconds
+
+    uint256 private constant _INNER_PUBLIC_INPUTS = 11;
     
     uint256 internal _currentTreeNumber;
     uint256 internal _currentBatchStartIndex;
@@ -42,6 +44,11 @@ contract AccountRegistry {
     uint256 public minimumBatchSize;
 
     uint256 internal _pendingIndex;
+
+    // TODO: Add EIP712 and set domain hashes in constructor
+    // These will be immutable values
+    bytes32 eip712DomainHi;
+    bytes32 eip712DomainLo;
 
     mapping(uint256 index => AccountEntry) internal _pendingEntries;
 
@@ -54,20 +61,21 @@ contract AccountRegistry {
     mapping(uint256 treeNumber => mapping(uint256 root => uint256 timestamp)) internal _pastRegistryRoots;
     mapping(uint256 treeNumber => mapping(uint256 root => uint256 timestamp)) internal _pastNullifierRoots;
 
-    mapping(uint256 nullifierHash => bool used) internal _nullifierHashes;
+    // Registration nullifiers
+    mapping(uint256 regNullifier => bool used) internal _regNullifiers;
 
     event AccountSet(
         uint256 indexed treeNumber, 
         uint256 indexed registryLeaf, 
         uint256 nullifier, 
-        uint256 nullifierHash
+        uint256 regNullifier
     );
     event AccountPending(
         uint256 indexed pendingIndex,
         uint256 indexed treeNumber,
         uint256 indexed registryLeaf,
         uint256 nullifier,
-        uint256 nullifierHash
+        uint256 regNullifier
     );
     event BatchInsertion(
         uint256 indexed treeNumber, 
@@ -117,31 +125,13 @@ contract AccountRegistry {
         emit RootsUpdated(treeNumber, _trees[treeNumber].root(), _nullifierTrees[treeNumber].root, block.chainid, block.timestamp);
     }
 
-    function setAccount(AccountEntry calldata entry, bytes calldata proof /*, bool addToBatch */) external {
-        // if (addToBatch) {
-            _verifyAccountEntry(entry, proof);
-            _pendingEntries[_pendingIndex] = entry;
-            _nullifierHashes[entry.nullifierHash] = true;
-            emit AccountPending(_pendingIndex, entry.treeNumber, entry.registryLeaf, entry.nullifier, entry.nullifierHash);
-            unchecked { ++_pendingIndex; }
-        // } else {
-        //     require(block.timestamp > batchOnlyDeadline, "Batch only mode is active");
-        //     _verifyAccountEntry(entry, proof);
-        //     _nullifierHashes[entry.nullifierHash] = true;
-        //     (uint256 treeNumber, uint256 newRegistryRoot, uint256 newNullifierRoot) = _insert(entry.registryLeaf, entry.nullifier);
-        //     emit RootsUpdated(treeNumber, newRegistryRoot, newNullifierRoot, block.chainid, block.timestamp);
-        //     emit AccountSet(treeNumber, entry.registryLeaf, entry.nullifier, entry.nullifierHash);
-        //     batchOnlyDeadline = block.timestamp + BATCH_ONLY_DURATION;
-        // }
-    }
-
     function setAccountNow(AccountEntry calldata entry, bytes calldata proof, uint256 lowNullifierIndex) external {
         require(block.timestamp > batchOnlyDeadline, "Batch only mode is active");
         _verifyAccountEntry(entry, proof);
-        _nullifierHashes[entry.nullifierHash] = true;
-        (uint256 treeNumber, uint256 newRegistryRoot, uint256 newNullifierRoot) = _insert(entry.registryLeaf, entry.nullifier, lowNullifierIndex);
+        _regNullifiers[entry.regNullifier] = true;
+        (uint256 treeNumber, uint256 newRegistryRoot, uint256 newNullifierRoot) = _insert(entry.registryLeaf, entry.updNullifier, lowNullifierIndex);
         emit RootsUpdated(treeNumber, newRegistryRoot, newNullifierRoot, block.chainid, block.timestamp);
-        emit AccountSet(treeNumber, entry.registryLeaf, entry.nullifier, entry.nullifierHash);
+        emit AccountSet(treeNumber, entry.registryLeaf, entry.updNullifier, entry.regNullifier);
 
         // Add a buffer period for only batch insertions if the minimum batch size is reached
         uint256 pendingBatchSize = _pendingIndex - _currentBatchStartIndex;
@@ -150,160 +140,130 @@ contract AccountRegistry {
         }
     }
 
-    // function setAccountBatch(
-    //     BatchInsertionEntry calldata batch,
-    //     bytes calldata proof
-    // ) external {
-    //     require(batch.size > 0, "Batch size must be greater than 0");
-    //     require(batch.size <= _pendingIndex - _currentBatchStartIndex, "Batch size exceeds pending entries");
-    //     IVerifier batchVerifier = _batchInsertionVerifiers[batch.size];
-    //     require(address(batchVerifier) != address(0), "Batch insertion verifier not set");
+    function setAccountBatch(
+        BatchInsertionEntry calldata batch,
+        bytes calldata proof
+    ) external {
+        uint256 batchSize = batch.entries.length;
+        require(batchSize > 0, "Batch size must be greater than 0");
+        IVerifier batchVerifier = _batchInsertionVerifiers[batchSize];
+        require(address(batchVerifier) != address(0), "Batch insertion verifier not set");
 
-    //     uint256[] memory newRegistryLeaves = new uint256[](batch.size);
-    //     for (uint256 i = 0; i < batch.size; i++) {
-    //         newRegistryLeaves[i] = _pendingEntries[_currentBatchStartIndex + i].registryLeaf;
-    //     }
+        // Verify proof of both registry and nullifier tree batch insertion correctness
+        (
+            bytes32[] memory inputs, 
+            uint256[] memory registryLeaves
+        ) = _toBatchInsertionProofInputs(batch);
+        require(batchVerifier.verify(proof, inputs), "Invalid proof");
+        
+        // Insert into trees
+        _insertBatch(batch, registryLeaves);
 
-    //     uint256 prevNumberOfLeaves = _trees[_currentTreeNumber].numberOfLeaves;
-    //     uint256 oldSubtreeHash = _trees[_currentTreeNumber].lastSubtreeHash;
-    //     uint256 nullifierRootBefore = _nullifierTrees[_currentTreeNumber].root;
+        for (uint256 i; i < batch.entries.length; i++) {
+            emit AccountSet(
+                _currentTreeNumber, 
+                batch.entries[i].registryLeaf, 
+                batch.entries[i].updNullifier, 
+                batch.entries[i].regNullifier
+            );
+        }
 
-    //     // Insert into trees
-    //     (
-    //         uint256 newNullifierRoot, 
-    //         uint256[] memory prevNullifierLeaves, 
-    //         uint256[] memory newNullifierLeaves
-    //     ) = _insertBatch(
-    //         batch,
-    //         newRegistryLeaves
-    //     );
+        emit RootsUpdated(_currentTreeNumber, _trees[_currentTreeNumber].root(), _nullifierTrees[_currentTreeNumber].root, block.chainid, block.timestamp);
 
-    //     // Verify proof of both registry and nullifier tree batch insertion correctness
-    //     bytes32[] memory inputs = _toBatchInsertionProofInputs(
-    //         batch,
-    //         prevNumberOfLeaves,
-    //         newRegistryLeaves,
-    //         oldSubtreeHash,
-    //         nullifierRootBefore,
-    //         newNullifierRoot,
-    //         prevNullifierLeaves,
-    //         newNullifierLeaves
-    //     );
-    //     require(batchVerifier.verify(proof, inputs), "Invalid proof");
-
-    //     for (uint256 i = 0; i < batch.size; i++) {
-    //         emit AccountSet(_currentTreeNumber, _pendingEntries[_currentBatchStartIndex + i].registryLeaf, _pendingEntries[_currentBatchStartIndex + i].nullifier, _pendingEntries[_currentBatchStartIndex + i].nullifierHash);
-    //     }
-
-    //     emit BatchInsertion(_currentTreeNumber, _currentBatchStartIndex, newRegistryLeaves, batch.newRegistrySubtrees);
-    //     unchecked {
-    //         _currentBatchStartIndex += batch.size;
-    //     }
-
-    //     emit RootsUpdated(_currentTreeNumber, _trees[_currentTreeNumber].root, _nullifierTrees[_currentTreeNumber].root, block.chainid, block.timestamp);
-
-    //     // Add a buffer period for only batch insertions if the minimum batch size is reached
-    //     uint256 pendingBatchSize = _pendingIndex - _currentBatchStartIndex;
-    //     if (pendingBatchSize >= minimumBatchSize) {
-    //         batchOnlyDeadline = block.timestamp + BATCH_ONLY_DURATION;
-    //     }
-    // }
+        // Add a buffer period for only batch insertions if the minimum batch size is reached
+        uint256 pendingBatchSize = _pendingIndex - _currentBatchStartIndex;
+        if (pendingBatchSize >= minimumBatchSize) {
+            batchOnlyDeadline = block.timestamp + BATCH_ONLY_DURATION;
+        }
+    }
 
     function _verifyAccountEntry(AccountEntry calldata entry, bytes calldata proof) internal view {
         bool valid = validRoots(entry.treeNumber, entry.registryRoot, entry.nullifierRoot);
         require(valid, "Invalid registry and/or nullifier root");
-        require(!_nullifierHashes[entry.nullifierHash], "Nullifier hash already used");
+        require(!_regNullifiers[entry.regNullifier], "Nullifier hash already used");
 
         // Check timestamp used in proof is within margin of error of current block timestamp
-        require(entry.timestamp >= block.timestamp - PROOF_TIMESTAMP_MARGIN, "Timestamp is too old");
-        require(entry.timestamp <= block.timestamp + PROOF_TIMESTAMP_MARGIN, "Timestamp is too new");
-
-        // Check role is valid
-        bytes32 role = bytes32(uint256(entry.role));
-        require(role == ACL_REGISTRY_ADMIN_ROLE || role == ACL_REGISTRY_PERMIT_ROLE, "Invalid role");
+        require(entry.timestamp >= block.timestamp - PROOF_TIMESTAMP_MARGIN, "Proof timestamp is stale");
+        require(entry.timestamp <= block.timestamp, "Proof timestamp exceeds block timestamp");
         
         // Verify proof
         bytes32[] memory inputs = new bytes32[](10);
-        inputs[0] = bytes32(uint256(role == ACL_REGISTRY_PERMIT_ROLE ? 1 : 0));
-        inputs[1] = bytes32(entry.timestamp);
-        inputs[2] = bytes32(block.chainid);
-        inputs[3] = bytes32(entry.treeNumber);
-        inputs[4] = bytes32(entry.registryRoot);
-        inputs[5] = bytes32(entry.nullifierRoot);
-        inputs[6] = role;
-        inputs[7] = bytes32(entry.registryLeaf);
-        inputs[8] = bytes32(entry.nullifier);
-        inputs[9] = bytes32(entry.nullifierHash);
+        inputs[0] = bytes32(block.chainid);
+        _formatPublicInputs(inputs, 0, entry);
+        inputs[12] = eip712DomainHi;
+        inputs[13] = eip712DomainLo;
         
         require(verifier.verify(proof, inputs), "Invalid proof");
     }
 
-    // function _toBatchInsertionProofInputs(
-    //     BatchInsertionEntry calldata batch,
-    //     uint256 prevNumberOfLeaves,
-    //     uint256[] memory newRegistryLeaves,
-    //     uint256 oldRegistrySubtreeHash,
-    //     uint256 nullifierRootBefore,
-    //     uint256 nullifierRootAfter,
-    //     uint256[] memory nullifierPrevLeaves,
-    //     uint256[] memory nullifierNewLeaves
-    // ) internal view returns (bytes32[] memory inputs) {
-    //     // Append into public inputs
-    //     inputs = new bytes32[](10 + (batch.size * 3) + (MERKLE_DEPTH * 2));
-    //     BinaryIMTData storage tree = _trees[_currentTreeNumber];
-    //     for (uint256 i; i < batch.size; i++) {
-    //         inputs[i] = bytes32(newRegistryLeaves[i]);
-    //         inputs[batch.size + 10 + batch.newRegistrySubtrees.length + i] = bytes32(nullifierPrevLeaves[i]);
-    //         inputs[batch.size * 2 + 10 + batch.newRegistrySubtrees.length + i] = bytes32(nullifierNewLeaves[i]);
-    //     }
-    //     inputs[batch.size] = bytes32(prevNumberOfLeaves); // registry leaves length
-    //     inputs[batch.size + 1] = bytes32(tree.zeroes[0]);
-    //     inputs[batch.size + 2] = bytes32(nullifierRootBefore);
-    //     inputs[batch.size + 3] = bytes32(nullifierRootAfter);
-    //     inputs[batch.size + 4] = bytes32(prevNumberOfLeaves); // nullifier start index
-    //     inputs[batch.size + 5] = bytes32(batch.newRegistryRoot);
-    //     inputs[batch.size + 6] = bytes32(prevNumberOfLeaves + batch.size); // new registry leaves length
-    //     inputs[batch.size + 7] = bytes32(tree.zeroHash);
-    //     inputs[batch.size + 8] = bytes32(oldRegistrySubtreeHash);
-    //     inputs[batch.size + 9] = bytes32(batch.newRegistrySubtreeHash);
-    //     for (uint256 i; i < batch.newRegistrySubtrees.length; i++) {
-    //         inputs[batch.size + 10 + i] = bytes32(batch.newRegistrySubtrees[i]);
-    //     }
-    // }
+    function _formatPublicInputs(bytes32[] memory inputs, uint256 batchIndex, AccountEntry calldata entry) internal pure {
+        // Check role is valid
+        bytes32 role = bytes32(uint256(entry.role));
+        require(role == ACL_REGISTRY_ADMIN_ROLE || role == ACL_REGISTRY_PERMIT_ROLE, "Invalid role");
 
-    // function _insertBatch(
-    //     BatchInsertionEntry calldata batch,
-    //     uint256[] memory newRegistryLeaves
-    // ) internal returns (uint256 newNullifierRoot, uint256[] memory updatedNullifierLeaves, uint256[] memory newNullifierLeaves) {
-    //     if (_isRegistryTreeFull()) {
-    //         _createTree();
-    //         _trees[_currentTreeNumber]._insertBatch(
-    //             batch.newRegistryRoot, 
-    //             newRegistryLeaves,
-    //             batch.newRegistrySubtreeHash, 
-    //             batch.newRegistrySubtrees
-    //         );
-    //         (newNullifierRoot, updatedNullifierLeaves, newNullifierLeaves) = _nullifierTrees[_currentTreeNumber].insertBatch(
-    //             batch.lowNullifierIndices,
-    //             batch.newNullifierNodes
-    //         );
-    //     } else {
-    //         uint256 oldRoot = _trees[_currentTreeNumber].root;
-    //         uint256 oldNullifierRoot = _nullifierTrees[_currentTreeNumber].root;
-    //         _trees[_currentTreeNumber]._insertBatch(
-    //             batch.newRegistryRoot, 
-    //             newRegistryLeaves,
-    //             batch.newRegistrySubtreeHash, 
-    //             batch.newRegistrySubtrees
-    //         );
-    //         (newNullifierRoot, updatedNullifierLeaves, newNullifierLeaves) = _nullifierTrees[_currentTreeNumber].insertBatch(
-    //             batch.lowNullifierIndices,
-    //             batch.newNullifierNodes
-    //         );
-    //         _pastRegistryRoots[_currentTreeNumber][oldRoot] = block.timestamp;
-    //         _pastNullifierRoots[_currentTreeNumber][oldNullifierRoot] = block.timestamp;
-    //     }
-    // }
+        // Add to input array
+        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 1] = bytes32(entry.timestamp);
+        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 2] = bytes32(uint256(role == ACL_REGISTRY_PERMIT_ROLE ? 1 : 0));
+        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 3] = bytes32(entry.treeNumber);
+        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 4] = bytes32(entry.registryRoot);
+        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 5] = bytes32(entry.nullifierRoot);
+        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 6] = bytes32(entry.registryRoot);
+        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 7] = bytes32(entry.nullifierRoot);
+        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 8] = role;
+        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 9] = bytes32(entry.registryLeaf);
+        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 10] = bytes32(entry.updNullifier);
+        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 11] = bytes32(entry.regNullifier);
+    }
+
+    function _toBatchInsertionProofInputs(
+        BatchInsertionEntry calldata batch
+    ) internal view returns (bytes32[] memory inputs, uint256[] memory registryLeaves) {
+        uint256 batchSize = batch.entries.length;
+        registryLeaves = new uint256[](batchSize);
+        require(
+            batchSize == batch.newNullifierNodes.length
+            && batchSize == batch.lowNullifierIndices.length,
+            "Mismatch lengths in nullifier arrays"
+        );
+        uint256 inputLength = 3 + _INNER_PUBLIC_INPUTS * batchSize;
+        inputs = new bytes32[](3 + _INNER_PUBLIC_INPUTS * batchSize);
+        inputs[0] = bytes32(block.chainid);
+        for (uint256 i; i < batchSize; i++) {
+            // Assert all tree numbers are the same
+            // Easier to format array to batch insert into single nullifier tree
+            require(batch.entries[i].treeNumber == batch.entries[0].treeNumber, "Batch cannot have different tree numbers");
+            _formatPublicInputs(inputs, i, batch.entries[i]);
+
+            registryLeaves[i] = batch.entries[i].registryLeaf;
+            require(batch.entries[i].updNullifier == batch.newNullifierNodes[i].key, "Mismatch registration nullifier node");
+        }
+        inputs[inputLength - 2] = eip712DomainHi;
+        inputs[inputLength - 1] = eip712DomainLo;
+    }
+
+    function _insertBatch(
+        BatchInsertionEntry calldata batch,
+        uint256[] memory newRegistryLeaves
+    ) internal returns (uint256 newNullifierRoot, uint256[] memory updatedNullifierLeaves, uint256[] memory newNullifierLeaves) {
+        if (_isRegistryTreeFull()) {
+            _createTree();
+            _trees[_currentTreeNumber].insertMany(newRegistryLeaves);
+            (newNullifierRoot, updatedNullifierLeaves, newNullifierLeaves) = _nullifierTrees[_currentTreeNumber].insertBatch(
+                batch.lowNullifierIndices,
+                batch.newNullifierNodes
+            );
+        } else {
+            uint256 oldRoot = _trees[_currentTreeNumber].root();
+            uint256 oldNullifierRoot = _nullifierTrees[_currentTreeNumber].root;
+            _trees[_currentTreeNumber].insertMany(newRegistryLeaves);
+            (newNullifierRoot, updatedNullifierLeaves, newNullifierLeaves) = _nullifierTrees[_currentTreeNumber].insertBatch(
+                batch.lowNullifierIndices,
+                batch.newNullifierNodes
+            );
+            _pastRegistryRoots[_currentTreeNumber][oldRoot] = block.timestamp;
+            _pastNullifierRoots[_currentTreeNumber][oldNullifierRoot] = block.timestamp;
+        }
+    }
 
     function _insert(
         uint256 registryLeaf,
@@ -357,8 +317,8 @@ contract AccountRegistry {
         return entries;
     }
 
-    function isNullifierHashUsed(uint256 nullifierHash) external view returns (bool) {
-        return _nullifierHashes[nullifierHash];
+    function isregNullifierUsed(uint256 regNullifier) external view returns (bool) {
+        return _regNullifiers[regNullifier];
     }
 
     function getNullifierTree(
@@ -395,7 +355,7 @@ contract AccountRegistry {
     // function verifyInRegistry(
     //     RegistrySignals calldata signals,
     //     bytes32 messageHash,
-    //     bytes32 nullifierHash,
+    //     bytes32 regNullifier,
     //     bytes calldata proof
     // ) external view returns (bool) {
     //     (bool validRoot,) = _isValidRoot(signals.treeNumber, signals.root, signals.sourceChainId, signals.proof);
@@ -404,7 +364,7 @@ contract AccountRegistry {
     //             _verifySignatureProof(
     //                 signals.root,
     //                 messageHash,
-    //                 nullifierHash,
+    //                 regNullifier,
     //                 proof
     //             );
     //     } else {
@@ -416,7 +376,7 @@ contract AccountRegistry {
     //     RegistrySignals calldata signals,
     //     bytes32 messageHash,
     //     uint256 signerRole,
-    //     bytes32 nullifierHash,
+    //     bytes32 regNullifier,
     //     bytes calldata proof
     // ) external view returns (bool) {
     //     (bool validRoot,) = _isValidRoot(signals.treeNumber, signals.root, signals.sourceChainId, signals.proof);
@@ -426,7 +386,7 @@ contract AccountRegistry {
     //                 signals.root,
     //                 messageHash,
     //                 signerRole,
-    //                 nullifierHash,
+    //                 regNullifier,
     //                 proof
     //             );
     //     } else {
@@ -439,7 +399,7 @@ contract AccountRegistry {
     //     bytes32 messageHash,
     //     address account,
     //     uint256 signerRole,
-    //     bytes32 nullifierHash,
+    //     bytes32 regNullifier,
     //     bytes calldata proof
     // ) external view returns (bool) {
     //     (bool validRoot,) = _isValidRoot(signals.treeNumber, signals.root, signals.sourceChainId, signals.proof);
@@ -450,7 +410,7 @@ contract AccountRegistry {
     //                 messageHash,
     //                 account,
     //                 signerRole,
-    //                 nullifierHash,
+    //                 regNullifier,
     //                 proof
     //             );
     //     } else {
@@ -646,13 +606,13 @@ contract AccountRegistry {
     // function _verifySignatureProof(
     //     uint256 registryRoot,
     //     bytes32 messageHash,
-    //     bytes32 nullifierHash,
+    //     bytes32 regNullifier,
     //     bytes calldata proof
     // ) internal virtual view returns (bool) {
     //     bytes32[] memory publicInputs = new bytes32[](3);
     //     publicInputs[0] = bytes32(registryRoot);
     //     publicInputs[1] = messageHash;
-    //     publicInputs[2] = nullifierHash;
+    //     publicInputs[2] = regNullifier;
     //     return
     //         RegistryHonkVerifierLib.verify(
     //             proof,
@@ -664,14 +624,14 @@ contract AccountRegistry {
     //     uint256 registryRoot,
     //     bytes32 messageHash,
     //     uint256 signerRole,
-    //     bytes32 nullifierHash,
+    //     bytes32 regNullifier,
     //     bytes calldata proof
     // ) internal virtual view returns (bool) {
     //     bytes32[] memory publicInputs = new bytes32[](4);
     //     publicInputs[0] = bytes32(registryRoot);
     //     publicInputs[1] = messageHash;
     //     publicInputs[2] = bytes32(signerRole);
-    //     publicInputs[3] = nullifierHash;
+    //     publicInputs[3] = regNullifier;
     //     return
     //         RegistryWithRoleHonkVerifierLib.verify(
     //             proof,
@@ -684,7 +644,7 @@ contract AccountRegistry {
     //     bytes32 messageHash,
     //     address account,
     //     uint256 signerRole,
-    //     bytes32 nullifierHash,
+    //     bytes32 regNullifier,
     //     bytes calldata proof
     // ) internal virtual view returns (bool) {
     //     bytes32[] memory publicInputs = new bytes32[](5);
@@ -692,7 +652,7 @@ contract AccountRegistry {
     //     publicInputs[1] = messageHash;
     //     publicInputs[2] = bytes32(uint256(uint160(account)));
     //     publicInputs[3] = bytes32(signerRole);
-    //     publicInputs[4] = nullifierHash;
+    //     publicInputs[4] = regNullifier;
     //     return
     //         RegistryWithAddressRoleHonkVerifierLib.verify(
     //             proof,
