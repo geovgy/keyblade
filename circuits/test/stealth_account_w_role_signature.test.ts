@@ -2,7 +2,7 @@
 import { describe, test, expect, beforeAll } from "bun:test";
 import { type CompiledCircuit } from "@noir-lang/noir_js";
 import stealth_account_w_role_signature_circuit from "../circuits/main/stealth_account_w_role_signature/target/stealth_account_w_role_signature.json"
-import { AccountKeystore, getRegistryLeaf, Registry, RegistryNullifierTree } from "../src";
+import { AccountKeystore, getRegistryLeaf, getStealthAccount, Registry, RegistryNullifierTree } from "../src";
 import { hexToBytes, pad, toBytes, toHex } from "viem";
 import { formatEcdsaSignature, SignerFromPrivateKey, SignerScheme } from "../src/signer";
 import { SNARK_SCALAR_FIELD } from "../src/utils/constants";
@@ -191,7 +191,7 @@ describe("stealth account with role signature circuit", () => {
     expect(proof.publicInputs.length).toBeGreaterThan(0)
 
     // Assert account address is blinded
-    expect(proof.publicInputs[4]).toBe(toHex(poseidon2Hash([BigInt(account.address), blinding]), { size: 32 }))
+    expect(proof.publicInputs[4]).toBe(toHex(getStealthAccount(BigInt(chainId), blinding, address), { size: 32 }))
     // Assert signature nullifier is blinded
     expect(proof.publicInputs[5]).toBe(toHex(poseidon2Hash([BigInt(account.address), blinding, BigInt(account.address), BigInt(messageHash), poseidon2Hash([...formattedSignature].map(b => BigInt(b)))]), { size: 32 }))
 

@@ -101,7 +101,10 @@ fn main(
     let sig_nullifier = hash([account, blinding, auth_account, message, signature_hash]);
     let mut account_hash = account;
     if (blinding != 0) {
-        account_hash = hash([account, blinding]);
+        let blinding_bytes: [u8; 32] = blinding.to_be_bytes();
+        let addr_bytes: [u8; 20] = address.to_be_bytes();
+        account_hash = compute_stealth_address(blinding_bytes, addr_bytes);
+        account_hash = hash([chain_id, account_hash]);
     }
     (account_hash, sig_nullifier, role_bytes[1] as Field, permission, Field::from_be_bytes(hashed_message_hi), Field::from_be_bytes(hashed_message_lo))
 }

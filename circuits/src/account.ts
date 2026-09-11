@@ -19,6 +19,10 @@ export function getAccount(chainId: bigint, address: Address): bigint {
   return poseidon2Hash([chainId, hexToBigInt(address)]);
 }
 
+export function getStealthAccount(chainId: bigint, id: bigint, originAddress: Address): bigint {
+  return getAccount(chainId, computeStealthAddress(id, originAddress));
+}
+
 export function getAccountConfigMessage(eip712Domain: Hex, chainId: bigint, address: Address, keystoreRoot: bigint): Hex {
   const structHash = keccak256(concat([
     ACCOUNT_CONFIG_TYPEHASH,
