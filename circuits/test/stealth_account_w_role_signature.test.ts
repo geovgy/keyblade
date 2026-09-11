@@ -82,17 +82,20 @@ describe("stealth account with role signature circuit", () => {
     })
 
     const inputs = {
-      is_admin: false,
       enforce_permission: true,
       auth_registry_root: registryProof.root.toString(),
       auth_nullifier_root: nullifierProof!.root.toString(),
       hashed_message: [...hexToBytes(messageHash)],
       blinding: blinding.toString(),
       chain_id: chainId,
-      account: account.address,
-      id: 0,
-      eth_address: address,
-      admin: 0,
+      address,
+      admin: {
+        _is_some: false,
+        _value: {
+          id: "0",
+          origin_address: "0",
+        },
+      },
       pub_key_x: [...toBytes(signer.publicKey[0]!, { size: 32 })],
       pub_key_y: [...toBytes(signer.publicKey[1]!, { size: 32 })],
       signature: [...formattedSignature].map(b => b),
@@ -146,17 +149,20 @@ describe("stealth account with role signature circuit", () => {
     })
 
     const inputs = {
-      is_admin: false,
       enforce_permission: true,
       auth_registry_root: registryProof.root.toString(),
       auth_nullifier_root: nullifierProof!.root.toString(),
       hashed_message: [...hexToBytes(messageHash)],
       blinding: blinding.toString(),
       chain_id: chainId,
-      account: account.address,
-      id: 0,
-      eth_address: address,
-      admin: 0,
+      address,
+      admin: {
+        _is_some: false,
+        _value: {
+          id: "0",
+          origin_address: "0",
+        },
+      },
       pub_key_x: [...toBytes(signer.publicKey[0]!, { size: 32 })],
       pub_key_y: [...toBytes(signer.publicKey[1]!, { size: 32 })],
       signature: [...formattedSignature].map(b => b),

@@ -7,16 +7,23 @@ import { poseidon2Hash } from "@zkpassport/poseidon2";
 
 const ACCOUNT_CONFIG_TYPEHASH = new Uint8Array(32);
 
-export function getAccount(chainId: bigint, id: bigint, ethAddress: Address, admin: bigint): bigint {
-  const accountId = poseidon2Hash([id, admin]);
-  const account = poseidon2Hash([hexToBigInt(ethAddress), accountId]);
-  return poseidon2Hash([chainId, account]);
+export function computeStealthAddress(id: bigint, originAddress: Address): Address {
+  const hash = keccak256(concat([
+    toBytes(id, { size: 32 }),
+    toBytes(originAddress, { size: 20 }),
+  ]));
+  return `0x${hash.slice(-40)}`;
 }
 
-export function getAccountConfigMessage(eip712Domain: Hex, account: bigint, keystoreRoot: bigint): Hex {
+export function getAccount(chainId: bigint, address: Address): bigint {
+  return poseidon2Hash([chainId, hexToBigInt(address)]);
+}
+
+export function getAccountConfigMessage(eip712Domain: Hex, chainId: bigint, address: Address, keystoreRoot: bigint): Hex {
   const structHash = keccak256(concat([
     ACCOUNT_CONFIG_TYPEHASH,
-    toBytes(account, { size: 32 }),
+    toBytes(chainId, { size: 4 }),
+    toBytes(address, { size: 20 }),
     toBytes(keystoreRoot, { size: 32 }),
   ]));
   return keccak256(concat([
@@ -34,7 +41,7 @@ export class AccountKeystore {
   private MAX_DEPTH: number = 20;
 
   constructor(address: Address, chainId: number, signers?: Signer[]) {
-    this.address = toHex(poseidon2Hash([BigInt(chainId), BigInt(address)]));
+    this.address = toHex(getAccount(BigInt(chainId), address));
     this.chainId = chainId;
     this.rawAddress = address;
     this.merkleTree = new IMT(

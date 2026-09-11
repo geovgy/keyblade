@@ -2,8 +2,8 @@
 import { describe, test, expect } from "bun:test";
 import { type CompiledCircuit } from "@noir-lang/noir_js";
 import registry_set_circuit from "../circuits/main/registry_set/target/registry_set.json"
-import { AccountKeystore, getAccount, getAccountConfigMessage, getRegistryNullifier, Registry } from "../src";
-import { hexToBigInt, pad, toBytes, toHex } from "viem";
+import { AccountKeystore, computeStealthAddress, getAccountConfigMessage, getRegistryNullifier, Registry } from "../src";
+import { hexToBigInt, pad, toBytes } from "viem";
 import { formatEcdsaSignature, SignerFromPrivateKey, SignerScheme } from "../src/signer";
 import { Prover } from "../src/prover-og";
 import { poseidon2Hash } from "@zkpassport/poseidon2";
@@ -21,11 +21,10 @@ describe("registry set circuit", () => {
     })
 
     const chainId = 1n
-    const id = 0n
-    const admin = 0n
-    const account = new AccountKeystore(signer.signer.address, 1, [signer.signer])
-    const accountAddress = getAccount(chainId, id, signer.signer.address, admin)
-    const messageHash = getAccountConfigMessage(eip712Domain, accountAddress, BigInt(account.root))
+    const id = 1n
+    const address = computeStealthAddress(id, signer.signer.address)
+    const account = new AccountKeystore(address, 1, [signer.signer])
+    const messageHash = getAccountConfigMessage(eip712Domain, chainId, address, BigInt(account.root))
     const signature = await signer.signMessage(messageHash)
 
     const timestamp = Math.floor(Date.now() / 1000)
@@ -33,7 +32,6 @@ describe("registry set circuit", () => {
     const inputs = {
       eip712_domain: [...toBytes(eip712Domain)],
       is_registering: true,
-      is_admin: false,
       enforce_permission: false,
       timestamp: timestamp,
       chain_id: chainId.toString(),
@@ -42,10 +40,14 @@ describe("registry set circuit", () => {
       auth_nullifier_root: "0",
       old_registry_root: "0",
       old_nullifier_root: "0",
-      id: id.toString(),
-      account: accountAddress.toString(),
-      eth_address: signer.signer.address,
-      admin: admin.toString(),
+      address,
+      admin: {
+        _is_some: true,
+        _value: {
+          id: id.toString(),
+          origin_address: signer.signer.address,
+        },
+      },
       new_account_root: account.root.toString(),
       old_account_root: "0",
       pub_key_x: [...toBytes(signer.publicKey[0]!, { size: 32 })],
@@ -100,10 +102,8 @@ describe("registry set circuit", () => {
     })
 
     const chainId = 1n
-    const id = 0n
-    const admin = 0n
     const account = new AccountKeystore(signer.signer.address, 1, [signer.signer])
-    const accountAddress = toHex(getAccount(chainId, id, signer.signer.address, admin))
+    const accountAddress = account.address
     const registry = new Registry(0, [{ address: accountAddress, root: BigInt(account.root) }])
     const nullifierTree = new IndexedMerkleTree(poseidon2Hash)
 
@@ -121,7 +121,7 @@ describe("registry set circuit", () => {
     const nullifierProof = nullifierTree.generateExclusionProof(nullifierLeaf)
     
     const newAccountRoot = BigInt(account.root) + 1n
-    const messageHash = getAccountConfigMessage(eip712Domain, BigInt(accountAddress), newAccountRoot)
+    const messageHash = getAccountConfigMessage(eip712Domain, chainId, signer.signer.address, newAccountRoot)
     const signature = await signer.signMessage(messageHash)
 
     const timestamp = Math.floor(Date.now() / 1000)
@@ -129,7 +129,6 @@ describe("registry set circuit", () => {
     const inputs = {
       eip712_domain: [...toBytes(eip712Domain)],
       is_registering: false,
-      is_admin: false,
       enforce_permission: false,
       timestamp: timestamp,
       chain_id: chainId.toString(),
@@ -138,10 +137,14 @@ describe("registry set circuit", () => {
       auth_nullifier_root: nullifierProof!.root.toString(),
       old_registry_root: registryProof.root,
       old_nullifier_root: nullifierProof!.root.toString(),
-      id: id.toString(),
-      account: accountAddress,
-      eth_address: signer.signer.address,
-      admin: admin.toString(),
+      address: signer.signer.address,
+      admin: {
+        _is_some: false,
+        _value: {
+          id: "0",
+          origin_address: "0",
+        },
+      },
       new_account_root: newAccountRoot.toString(),
       old_account_root: account.root,
       pub_key_x: [...toBytes(signer.publicKey[0]!, { size: 32 })],
