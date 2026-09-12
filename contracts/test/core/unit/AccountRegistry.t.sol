@@ -133,11 +133,22 @@ contract AccountRegistryTest is BaseTest {
             timestamp: block.timestamp
         });
         bytes memory proof = bytes("");
+        nullifierTree.init(poseidon2, treeDepth * 2);
+        nullifierTree.insertAt(0, nullifier, nullifier);
+        vm.expectEmit();
+        emit AccountRegistry.RootsUpdated(
+            0,
+            hashedAccountAndKeystoreRoot,
+            nullifierTree.root,
+            block.chainid,
+            block.timestamp
+        );
         vm.expectEmit();
         emit AccountRegistry.AccountSet(
             0, 
             0,
             hashedAccountAndKeystoreRoot, 
+            0,
             nullifier, 
             nullifierHash,
             false,
@@ -173,7 +184,7 @@ contract AccountRegistryTest is BaseTest {
         AccountEntry memory entry;
         AccountEntry[] memory batchEntries = new AccountEntry[](4);
         for (uint256 i; i < 4; i++) {
-            uint256 hashedAccountAndKeystoreRoot = i;
+            uint256 hashedAccountAndKeystoreRoot = i + 1;
             uint256 nullifier = i + 2; // for simplifying indexed merkle tree batch insertion
             uint256 nullifierHash = poseidon2.hash([0, nullifier]);
             entry = AccountEntry({
@@ -208,9 +219,9 @@ contract AccountRegistryTest is BaseTest {
             timestamp: block.timestamp
         });
         registry.setAccountNow(entry, proof, 0);
-        assertEq(registry.batchOnlyDeadline(), block.timestamp + registry.BATCH_ONLY_DURATION(), "Batch only deadline mismatch");
+        assertEq(registry.batchOnlyDeadline(), 0, "Batch only deadline mismatch");
 
-        vm.expectRevert("Batch only mode is active");
+        vm.expectRevert("Nullifier hash already used");
         registry.setAccountNow(entry, proof, 0);
 
         uint256[] memory lowNullifierIndices = new uint256[](4);
@@ -226,6 +237,19 @@ contract AccountRegistryTest is BaseTest {
             newNullifierNodes: newNullifierNodes
         });
 
+        for (uint256 i; i < 4; i++) {
+            vm.expectEmit();
+            emit AccountRegistry.AccountSet(
+                0,
+                i + 1,
+                batchEntries[i].registryLeaf,
+                0,
+                batchEntries[i].updNullifier,
+                batchEntries[i].regNullifier,
+                true,
+                1
+            );
+        }
         vm.expectEmit();
         emit AccountRegistry.BatchInsertion(0, 1, 4);
         registry.setAccountBatch(batch, proof);

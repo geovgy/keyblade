@@ -5,7 +5,7 @@ import "forge-std/Test.sol";
 import {Field} from "poseidon2-evm/bn254/solidity/Field.sol";
 import "../../../src/core/AccountRegistry.sol";
 import "../../../src/core/types/AccountRegistryTypes.sol";
-import {FullBinaryIMTData, FullBinaryIMT} from "../../../src/utils/libraries/FullBinaryIMT.sol";
+import {LeanIMTData, LeanIMT} from "../../../src/utils/libraries/lean-imt/LeanIMT.sol";
 import {Poseidon2Lib} from "../../../src/utils/libraries/Poseidon2Lib.sol";
 import {Poseidon2Yul_BN254} from "poseidon2-evm/bn254/yul/Poseidon2Yul.sol";
 import {HuffDeployer} from "foundry-huff/HuffDeployer.sol";
@@ -17,11 +17,11 @@ import {IndexedMerkleTree, IndexedMerkleTreeLib} from "../../../src/utils/librar
 
 contract FuzzAccountRegistryTest is Test {
     using IndexedMerkleTreeLib for IndexedMerkleTree;
-    using FullBinaryIMT for FullBinaryIMTData;
+    using LeanIMT for LeanIMTData;
     using Poseidon2HashLib for address;
 
     AccountRegistry public registry;
-    FullBinaryIMTData public tree;
+    LeanIMTData public tree;
     IndexedMerkleTree public nullifierTree;
     address public poseidon2;
 
@@ -48,7 +48,7 @@ contract FuzzAccountRegistryTest is Test {
         poseidon2 = HuffDeployer.deploy("../lib/poseidon2-evm/src/bn254/huff/Poseidon2");
         MockVerifier verifier = new MockVerifier();
         registry = new AccountRegistry(poseidon2, ICrossL2ProverV2(address(0x1)), IVerifier(address(verifier)), new uint256[](0), new IVerifier[](0));
-        tree.init(poseidon2, 32, _toZeroValue(0));
+        tree.init(poseidon2);
         nullifierTree.init(poseidon2, 64);
 
         vm.warp(block.timestamp + 100000);
@@ -71,17 +71,18 @@ contract FuzzAccountRegistryTest is Test {
             regNullifier: nullifierHash,
             timestamp: block.timestamp
         });
+        tree.insert(registryLeaf);
+        nullifierTree.insert(nullifier, nullifier);
+        uint256 expectedRegistryRoot = tree.root();
         vm.expectEmit();
-        emit AccountRegistry.AccountSet(0, 0, registryLeaf, nullifier, nullifierHash, false, 0);
+        emit AccountRegistry.RootsUpdated(0, expectedRegistryRoot, nullifierTree.root, block.chainid, block.timestamp);
+        vm.expectEmit();
+        emit AccountRegistry.AccountSet(0, 0, registryLeaf, 0, nullifier, nullifierHash, false, 0);
         // registry.setAccount(entry, bytes(""), false);
         registry.setAccountNow(entry, bytes(""), 0);
 
-        // Set in mock tree
-        tree.insert(poseidon2, registryLeaf);
-        nullifierTree.insert(nullifier, nullifier);
-
         (uint256 registryRoot, uint256 nullifierRoot) = registry.roots(0);
-        assertEq(registryRoot, tree.root, "Registry root mismatch");
+        assertEq(registryRoot, tree.root(), "Registry root mismatch");
         assertEq(nullifierRoot, nullifierTree.root, "Nullifier root mismatch");
 
         vm.warp(block.timestamp + timePassed);

@@ -206,7 +206,8 @@ fn main(
     chain_id: pub Field, // pub
     timestamp: pub u32, // pub
     enforce_permission: pub bool,
-    tree_number: pub Field,
+    new_tree_number: pub Field,
+    old_tree_number: pub Field,
     auth_registry_root: pub Field, // pub
     auth_nullifier_root: pub Field, // pub
     old_registry_root: pub Field, // pub
@@ -260,6 +261,7 @@ fn main(
         new_account_root
     );
     if is_registering {
+        assert(new_tree_number == old_tree_number, "Mismatch registration tree numbers");
         let mut id = 0;
         let mut eth_address = address;
         if admin.is_some() {
@@ -270,7 +272,7 @@ fn main(
         // Register keystore
         let (registry_leaf, register_nullifier, dummy_update_nullifier) = register_keystore(
             chain_id,
-            tree_number,
+            new_tree_number,
             id,
             eth_address,
             new_account_root,
@@ -287,7 +289,7 @@ fn main(
             enforce_permission,
             timestamp, 
             chain_id, 
-            tree_number, 
+            old_tree_number, 
             old_registry_root, 
             old_nullifier_root, 
             address, 
