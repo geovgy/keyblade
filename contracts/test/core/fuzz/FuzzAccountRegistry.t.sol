@@ -8,6 +8,7 @@ import "../../../src/core/types/AccountRegistryTypes.sol";
 import {LeanIMTData, LeanIMT} from "../../../src/utils/libraries/lean-imt/LeanIMT.sol";
 import {Poseidon2Lib} from "../../../src/utils/libraries/Poseidon2Lib.sol";
 import {Poseidon2Yul_BN254} from "poseidon2-evm/bn254/yul/Poseidon2Yul.sol";
+import {IPoseidon2} from "poseidon2-evm/IPoseidon2.sol";
 import {HuffDeployer} from "foundry-huff/HuffDeployer.sol";
 import "../../../src/utils/Constants.sol";
 import {MockVerifier} from "../../utils/mocks/MockVerifier.sol";
@@ -47,7 +48,7 @@ contract FuzzAccountRegistryTest is Test {
         // poseidon2 = address(new Poseidon2Yul());
         poseidon2 = HuffDeployer.deploy("../lib/poseidon2-evm/src/bn254/huff/Poseidon2");
         MockVerifier verifier = new MockVerifier();
-        registry = new AccountRegistry(poseidon2, ICrossL2ProverV2(address(0x1)), IVerifier(address(verifier)), new uint256[](0), new IVerifier[](0));
+        registry = new AccountRegistry(IPoseidon2(poseidon2), ICrossL2ProverV2(address(0x1)), IVerifier(address(verifier)), new uint256[](0), new IVerifier[](0));
         tree.init(poseidon2);
         nullifierTree.init(poseidon2, 64);
 

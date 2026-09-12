@@ -9,48 +9,45 @@ import {RegistryHonkVerifierLib} from "../verifiers/libraries/RegistryHonkVerifi
 import {RegistryWithRoleHonkVerifierLib} from "../verifiers/libraries/RegistryWithRoleHonkVerifierLib.sol";
 import {RegistryWithAddressRoleHonkVerifierLib} from "../verifiers/libraries/RegistryWithAddressRoleHonkVerifierLib.sol";
 import {Keystore, RegistrySignals, AccountEntry, BatchInsertionEntry, ACL_REGISTRY_ADMIN_ROLE, ACL_REGISTRY_PERMIT_ROLE} from "./types/AccountRegistryTypes.sol";
-import {BinaryIMTData, BinaryIMTLib} from "../utils/libraries/imt/BinaryIMTLib.sol";
-import {Poseidon2HashLib} from "../utils/libraries/Poseidon2HashLib.sol";
 import {SNARK_SCALAR_FIELD, PROOF_TIMESTAMP_MARGIN} from "../utils/Constants.sol";
 import {IndexedMerkleTreeLib, IndexedMerkleTree, Node} from "../utils/libraries/IndexedMerkleTree.sol";
 import {IVerifier} from "../verifiers/interfaces/IVerifier.sol";
 import {LeanIMT, LeanIMTData} from "../utils/libraries/lean-imt/LeanIMT.sol";
+import {IPoseidon2} from "poseidon2-evm/IPoseidon2.sol";
 
 
-contract AccountRegistry {
-    using BinaryIMTLib for BinaryIMTData;
+contract AccountRegistry is EIP712 {
     using LeanIMT for LeanIMTData;
-    using Poseidon2HashLib for address;
     using IndexedMerkleTreeLib for IndexedMerkleTree;
 
-    address public immutable poseidon2;
+    IPoseidon2 public immutable poseidon2;
 
     IVerifier public immutable verifier;
 
     // Only used if the contract is on a different chain
     ICrossL2ProverV2 public immutable crossL2Prover;
 
+    // EIP712 struct signed by `eth_address` or keystore signer to register/update account
+    // Once registered, only `keystore_root` can be updated
+    // struct AccountConfig {
+    //     chain_id: Field,
+    //     address: Field,
+    //     keystore_root: Field,
+    // }
+
+    // EIP-712 Domain
+    bytes32 private constant ACCOUNT_CONFIG_TYPEHASH = keccak256("AccountConfig(uint32 chainId,address address,bytes32 keystoreRoot)");
+    bytes32 private immutable eip712DomainHi;
+    bytes32 private immutable eip712DomainLo;
+
     uint8 internal constant MERKLE_DEPTH = 32;
     uint256 public constant ROOT_VALIDITY_DURATION = 300000; // 5 minutes
     uint256 public constant BATCH_ONLY_DURATION = 3; // 3 seconds
-
     uint256 private constant _INNER_PUBLIC_INPUTS = 12;
     
     uint256 internal _currentTreeNumber;
-    uint256 internal _currentBatchStartIndex;
-
-    uint256 public batchOnlyDeadline;
 
     uint256 public minimumBatchSize;
-
-    uint256 internal _pendingIndex;
-
-    // TODO: Add EIP712 and set domain hashes in constructor
-    // These will be immutable values
-    bytes32 eip712DomainHi;
-    bytes32 eip712DomainLo;
-
-    mapping(uint256 index => AccountEntry) internal _pendingEntries;
 
     mapping(uint256 size => IVerifier) internal _batchInsertionVerifiers;
 
@@ -95,12 +92,12 @@ contract AccountRegistry {
     error InvalidRegistryTreeNumber();
 
     constructor(
-        address poseidon2_,
+        IPoseidon2 poseidon2_,
         ICrossL2ProverV2 crossL2Prover_,
         IVerifier verifier_,
         uint256[] memory batchSizes_,
         IVerifier[] memory batchInsertionVerifiers_
-    ) {
+    ) EIP712("AccountRegistry", "1") {
         if (address(poseidon2_) == address(0)) revert CannotBeNullAddress();
         if (address(crossL2Prover_) == address(0)) revert CannotBeNullAddress();
         poseidon2 = poseidon2_;
@@ -115,6 +112,11 @@ contract AccountRegistry {
             }
         }
         _init(_currentTreeNumber);
+
+        // Split 256-bit message hash into two 128-bit halves (matches circuit output)
+        uint256 domainHashUint = uint256(_domainSeparatorV4());
+        eip712DomainHi = bytes32(domainHashUint >> 128);
+        eip712DomainLo = bytes32(domainHashUint & type(uint128).max);
     }
 
     function broadcastRoots(uint256 treeNumber) external {
@@ -368,15 +370,6 @@ contract AccountRegistry {
         return _validateRegistryAndNullifierRootsCrossChain(treeNumber, registryRoot, nullifierRoot, sourceChainId, sourceChainProof);
     }
 
-    function getPendingEntries() public view returns (AccountEntry[] memory entries) {
-        uint256 length = _pendingIndex - _currentBatchStartIndex;
-        entries = new AccountEntry[](length);
-        for (uint256 i; i < length; i++) {
-            entries[i] = _pendingEntries[_currentBatchStartIndex + i];
-        }
-        return entries;
-    }
-
     function isregNullifierUsed(uint256 regNullifier) external view returns (bool) {
         return _regNullifiers[regNullifier];
     }
@@ -481,8 +474,8 @@ contract AccountRegistry {
     ///////////////////////
 
     function _init(uint256 index) private {
-        _trees[index].init(poseidon2);
-        _nullifierTrees[index].init(poseidon2, MERKLE_DEPTH * 2);
+        _trees[index].init(address(poseidon2));
+        _nullifierTrees[index].init(address(poseidon2), MERKLE_DEPTH * 2);
     }
 
     function _createTree() internal {

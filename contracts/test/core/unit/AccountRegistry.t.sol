@@ -13,6 +13,7 @@ import {Field} from "poseidon2-evm/bn254/solidity/Field.sol";
 import {Poseidon2Lib} from "../../../src/utils/libraries/Poseidon2Lib.sol";
 import {BaseTest} from "../../utils/BaseTest.sol";
 import {Poseidon2Yul_BN254} from "poseidon2-evm/bn254/yul/Poseidon2Yul.sol";
+import {IPoseidon2} from "poseidon2-evm/IPoseidon2.sol";
 import {HuffDeployer} from "foundry-huff/HuffDeployer.sol";
 import {MockVerifier} from "../../utils/mocks/MockVerifier.sol";
 import {Poseidon2HashLib} from "../../../src/utils/libraries/Poseidon2HashLib.sol";
@@ -95,7 +96,7 @@ contract AccountRegistryTest is BaseTest {
         batchVerifiers[0] = IVerifier(address(mockVerifier));
         batchVerifiers[1] = IVerifier(address(mockVerifier));
         registry = new AccountRegistry(
-            poseidon2, 
+            IPoseidon2(poseidon2), 
             mockCrossL2Prover,
             IVerifier(address(mockVerifier)),
             batchSizes,
@@ -154,10 +155,7 @@ contract AccountRegistryTest is BaseTest {
             false,
             0
         );
-        // registry.setAccount(entry, proof, addToBatch);
         registry.setAccountNow(entry, proof, 0);
-
-        assertEq(registry.batchOnlyDeadline(), 0, "Batch only deadline mismatch");
         
         vm.expectRevert("Nullifier hash already used");
         registry.setAccount(entry, proof);
@@ -219,7 +217,6 @@ contract AccountRegistryTest is BaseTest {
             timestamp: block.timestamp
         });
         registry.setAccountNow(entry, proof, 0);
-        assertEq(registry.batchOnlyDeadline(), 0, "Batch only deadline mismatch");
 
         vm.expectRevert("Nullifier hash already used");
         registry.setAccountNow(entry, proof, 0);

@@ -15,6 +15,7 @@ import {AccountV08} from "../../../src/aa/accounts/AccountV08.sol";
 import {AccountFactory} from "../../../src/aa/accounts/AccountFactory.sol";
 import {AccountRegistry} from "../../../src/core/AccountRegistry.sol";
 import {Poseidon2Yul_BN254} from "poseidon2-evm/bn254/yul/Poseidon2Yul.sol";
+import {IPoseidon2} from "poseidon2-evm/IPoseidon2.sol";
 import {HuffDeployer} from "foundry-huff/HuffDeployer.sol";
 import {MockVerifier} from "../../utils/mocks/MockVerifier.sol";
 import {IVerifier} from "../../../src/verifiers/interfaces/IVerifier.sol";
@@ -44,7 +45,7 @@ contract AccountV08Test is BaseERC4337V08Test {
         crossL2Prover = new MockCrossL2Prover();
         // address poseidon2 = address(new Poseidon2Yul());
         address poseidon2 = HuffDeployer.deploy("../lib/poseidon2-evm/src/bn254/huff/Poseidon2");
-        registry = new AccountRegistry(poseidon2, crossL2Prover, IVerifier(address(mockVerifier)), new uint256[](0), new IVerifier[](0));
+        registry = new AccountRegistry(IPoseidon2(poseidon2), crossL2Prover, IVerifier(address(mockVerifier)), new uint256[](0), new IVerifier[](0));
         factory = new AccountFactory();
         implementation = address(new AccountV08(
             address(entryPoint()),
