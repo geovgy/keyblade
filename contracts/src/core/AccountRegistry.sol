@@ -126,8 +126,15 @@ contract AccountRegistry is EIP712 {
     function setAccount(AccountEntry calldata entry, bytes calldata proof) external {
         _verifyAccountEntry(entry, proof);
         _regNullifiers[entry.regNullifier] = true;
-        (uint256 treeNumber, uint256 newRegistryRoot, uint256 newNullifierRoot) = _insert(entry.registryLeaf, entry.treeNumber, entry.updNullifier, 0, false);
+        
+        (
+            uint256 treeNumber, 
+            uint256 newRegistryRoot, 
+            uint256 newNullifierRoot
+        ) = _insert(entry.treeNumber, entry.registryLeaf, entry.updNullifier, 0, false);
+        
         uint256 registryLeafIndex = _trees[treeNumber].size - 1;
+        
         emit RootsUpdated(
             treeNumber, 
             newRegistryRoot, 
@@ -150,8 +157,15 @@ contract AccountRegistry is EIP712 {
     function setAccountNow(AccountEntry calldata entry, bytes calldata proof, uint256 lowNullifierIndex) external {
         _verifyAccountEntry(entry, proof);
         _regNullifiers[entry.regNullifier] = true;
-        (uint256 treeNumber, uint256 newRegistryRoot, uint256 newNullifierRoot) = _insert(entry.registryLeaf, entry.treeNumber, entry.updNullifier, lowNullifierIndex, true);
+        
+        (
+            uint256 treeNumber, 
+            uint256 newRegistryRoot, 
+            uint256 newNullifierRoot
+        ) = _insert(entry.treeNumber, entry.registryLeaf, entry.updNullifier, lowNullifierIndex, true);
+        
         uint256 registryLeafIndex = _trees[treeNumber].size - 1;
+        
         emit RootsUpdated(
             treeNumber, 
             newRegistryRoot, 
