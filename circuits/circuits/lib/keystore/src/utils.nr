@@ -12,9 +12,8 @@ pub fn get_nonce_nullifier(
 pub fn get_update_nullifier(
     nullifying_secret: NullifyingSecret,
     previous_leaf_index: Field,
-    tree_epoch: Field,
 ) -> Field {
-    hash([nullifying_secret, previous_leaf_index, tree_epoch, 0x1])
+    hash([nullifying_secret, previous_leaf_index, 0x1])
 }
 
 // A pseudo update nullifier to make registers and updates indistinguishable to observers
@@ -22,11 +21,8 @@ pub fn get_registration_update_nullifier(
     nullifying_secret: NullifyingSecret,
     eth_address: EthereumAddress,
     nonce: Field,
-    tree_epoch: Field,
 ) -> Field {
-    hash(
-        [nullifying_secret, hash([eth_address, nonce]), tree_epoch, 0x0],
-    )
+    hash([nullifying_secret, hash([eth_address, nonce]), 0x0])
 }
 
 pub fn verify_previous_nonce<let N: u32>(

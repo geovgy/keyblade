@@ -6,13 +6,13 @@ use keystore::{
     KeystoreProof,
     utils::{get_nonce_nullifier, get_registration_update_nullifier, get_update_nullifier},
 };
-use shared::{constants::{NULLIFIER_TREE_DEPTH, REGISTRY_TREE_DEPTH}, hash};
+use shared::{constants::{NULLIFIER_TREE_DEPTH, REGISTRY_TREE_DEPTH}, get_nullifier_leaf_key, hash};
 use signer::ECRecoverSig;
 
 #[test]
 fn eip712_typehash_matches_the_schema() {
-    let schema = "AccountConfig(uint256 chainId,uint256 account,uint256 keystoreLeaf,uint256 nonce,uint256 treeEpoch,uint256 previousTreeEpoch,uint256 previousLeafIndex,bool isRegistering)";
-    assert(keccak256(schema.as_bytes(), 170) == ACCOUNT_CONFIG_TYPEHASH);
+    let schema = "AccountConfig(uint256 chainId,uint256 account,uint256 keystoreLeaf,uint256 nonce,uint256 previousTreeEpoch,uint256 previousLeafIndex,bool isRegistering)";
+    assert(keccak256(schema.as_bytes(), 152) == ACCOUNT_CONFIG_TYPEHASH);
 }
 
 fn fixture_keystore() -> Keystore {
@@ -29,7 +29,7 @@ fn fixture_keystore() -> Keystore {
 #[test]
 fn eip712_binds_the_complete_leaf_and_change_context() {
     let config = fixture_keystore();
-    let expected = get_eip712_hashed_message([0; 32], 1, config, 2, 7, 6, 3, false);
+    let expected = get_eip712_hashed_message([0; 32], 1, config, 2, 6, 3, false);
     for i in 0..7 {
         let mut altered = config;
         if i == 0 {
@@ -53,15 +53,14 @@ fn eip712_binds_the_complete_leaf_and_change_context() {
         if i == 6 {
             altered.eth_address += 0x1000000000000000000000000000000000000000;
         }
-        assert(get_eip712_hashed_message([0; 32], 1, altered, 2, 7, 6, 3, false) != expected);
+        assert(get_eip712_hashed_message([0; 32], 1, altered, 2, 6, 3, false) != expected);
     }
-    assert(get_eip712_hashed_message([1; 32], 1, config, 2, 7, 6, 3, false) != expected);
-    assert(get_eip712_hashed_message([0; 32], 2, config, 2, 7, 6, 3, false) != expected);
-    assert(get_eip712_hashed_message([0; 32], 1, config, 3, 7, 6, 3, false) != expected);
-    assert(get_eip712_hashed_message([0; 32], 1, config, 2, 8, 6, 3, false) != expected);
-    assert(get_eip712_hashed_message([0; 32], 1, config, 2, 7, 8, 3, false) != expected);
-    assert(get_eip712_hashed_message([0; 32], 1, config, 2, 7, 6, 4, false) != expected);
-    assert(get_eip712_hashed_message([0; 32], 1, config, 2, 7, 6, 3, true) != expected);
+    assert(get_eip712_hashed_message([1; 32], 1, config, 2, 6, 3, false) != expected);
+    assert(get_eip712_hashed_message([0; 32], 2, config, 2, 6, 3, false) != expected);
+    assert(get_eip712_hashed_message([0; 32], 1, config, 3, 6, 3, false) != expected);
+    assert(get_eip712_hashed_message([0; 32], 1, config, 2, 8, 3, false) != expected);
+    assert(get_eip712_hashed_message([0; 32], 1, config, 2, 6, 4, false) != expected);
+    assert(get_eip712_hashed_message([0; 32], 1, config, 2, 6, 3, true) != expected);
 }
 
 // Independently ABI-encoded and signed with secp256k1 private key 1.
@@ -76,10 +75,10 @@ fn registration_signature() -> ECRecoverSig {
             72, 166, 133, 84, 25, 156, 71, 208, 143, 251, 16, 212, 184,
         ],
         signature: [
-            212, 138, 154, 79, 59, 188, 241, 197, 124, 195, 73, 1, 9, 176, 119, 120, 173, 114, 249,
-            202, 94, 150, 112, 20, 112, 123, 234, 209, 105, 61, 209, 177, 70, 169, 186, 189, 241,
-            176, 121, 142, 31, 14, 204, 162, 158, 203, 240, 104, 250, 186, 6, 101, 111, 213, 207,
-            187, 22, 34, 155, 7, 65, 114, 83, 50,
+            161, 37, 242, 142, 51, 145, 234, 144, 135, 176, 226, 98, 254, 220, 96, 169, 157, 126,
+            201, 18, 24, 153, 56, 235, 136, 189, 65, 59, 149, 85, 122, 80, 39, 226, 154, 221, 49,
+            206, 35, 157, 117, 32, 222, 237, 88, 147, 226, 183, 91, 202, 97, 189, 76, 25, 220, 184,
+            48, 20, 239, 67, 144, 225, 68, 241,
         ],
     }
 }
@@ -87,14 +86,13 @@ fn registration_signature() -> ECRecoverSig {
 #[test]
 fn signed_eip712_bootstrap_registration() {
     let expected_message = [
-        155, 25, 74, 157, 3, 152, 62, 64, 66, 221, 166, 154, 20, 18, 126, 131, 103, 43, 202, 137,
-        80, 47, 203, 173, 237, 196, 105, 208, 11, 175, 41, 22,
+        88, 239, 252, 125, 205, 210, 83, 179, 243, 39, 52, 71, 163, 172, 164, 4, 103, 190, 103, 196,
+        141, 83, 4, 89, 199, 111, 15, 148, 205, 32, 217, 234,
     ];
     let config = fixture_keystore();
-    assert(get_eip712_hashed_message([0; 32], 1, config, 0, 7, 7, 0, true) == expected_message);
+    assert(get_eip712_hashed_message([0; 32], 1, config, 0, 7, 0, true) == expected_message);
     let result = main(
         1,
-        7,
         7,
         7,
         0,
@@ -115,9 +113,7 @@ fn signed_eip712_bootstrap_registration() {
     );
     assert(result.registry_leaf == config.get_registry_leaf());
     assert(result.nonce_nullifier == get_nonce_nullifier(42, config.eth_address, 0));
-    assert(
-        result.update_nullifier == get_registration_update_nullifier(42, config.eth_address, 0, 7),
-    );
+    assert(result.update_nullifier == get_registration_update_nullifier(42, config.eth_address, 0));
 }
 
 #[test(should_fail)]
@@ -126,7 +122,6 @@ fn signed_registration_cannot_change_the_committed_signer() {
     config.signer.address += 1;
     let _ = main(
         1,
-        7,
         7,
         7,
         0,
@@ -151,17 +146,17 @@ fn next_change_signature(is_registering: bool) -> ECRecoverSig {
     let mut signature = registration_signature();
     signature.signature = if is_registering {
         [
-            75, 173, 52, 81, 107, 144, 45, 160, 222, 203, 251, 243, 143, 0, 122, 87, 245, 114, 153,
-            137, 10, 139, 118, 98, 101, 147, 24, 173, 126, 48, 162, 52, 30, 101, 86, 18, 141, 55,
-            38, 170, 245, 21, 27, 223, 149, 130, 94, 227, 14, 131, 6, 164, 101, 97, 206, 45, 108,
-            154, 244, 114, 180, 90, 245, 165,
+            249, 89, 183, 22, 74, 167, 49, 23, 34, 206, 175, 186, 180, 131, 139, 53, 54, 119, 203,
+            138, 33, 42, 29, 148, 64, 213, 116, 62, 180, 66, 63, 4, 58, 216, 92, 87, 21, 115, 206,
+            216, 93, 21, 154, 91, 154, 81, 41, 58, 24, 54, 135, 233, 145, 210, 235, 241, 62, 131,
+            248, 175, 166, 11, 40, 242,
         ]
     } else {
         [
-            194, 53, 46, 242, 149, 161, 74, 112, 145, 12, 193, 206, 223, 44, 129, 75, 95, 12, 135,
-            158, 58, 130, 211, 103, 10, 10, 221, 178, 185, 71, 121, 147, 21, 177, 63, 216, 201, 112,
-            184, 43, 8, 143, 154, 187, 97, 166, 34, 243, 55, 103, 200, 172, 229, 46, 13, 22, 30,
-            184, 184, 252, 162, 85, 44, 28,
+            217, 42, 37, 254, 103, 203, 18, 55, 182, 122, 165, 144, 96, 224, 182, 189, 129, 134, 2,
+            108, 181, 71, 236, 74, 108, 160, 9, 56, 19, 194, 125, 55, 79, 28, 93, 183, 17, 19, 122,
+            112, 46, 17, 87, 169, 254, 145, 138, 237, 244, 5, 197, 191, 0, 231, 44, 82, 199, 117,
+            226, 228, 150, 59, 208, 64,
         ]
     };
     signature
@@ -178,7 +173,10 @@ fn nonce_proof() -> IMTProof<NULLIFIER_TREE_DEPTH> {
 
 fn exclusion_proof(leaf_index: Field) -> IMTProof<NULLIFIER_TREE_DEPTH> {
     let proof = nonce_proof();
-    if std::field::bn254::gt(get_update_nullifier(42, leaf_index, 7), proof.leafKey) {
+    if std::field::bn254::gt(
+        get_nullifier_leaf_key(7, get_update_nullifier(42, leaf_index)),
+        proof.leafKey,
+    ) {
         proof
     } else {
         let mut siblings = [0; NULLIFIER_TREE_DEPTH];
@@ -197,7 +195,6 @@ fn signed_later_registration_uses_an_existing_owner() {
     };
     let result = main(
         1,
-        8,
         7,
         7,
         owner.keystore.get_registry_leaf(),
@@ -246,7 +243,6 @@ fn signed_update_nullifies_target_leaf_instead_of_owner_leaf() {
     );
     let result = main(
         1,
-        8,
         7,
         7,
         root,
@@ -265,8 +261,8 @@ fn signed_update_nullifies_target_leaf_instead_of_owner_leaf() {
         Option::some(next_change_signature(false)),
         Option::none(),
     );
-    assert(result.update_nullifier == get_update_nullifier(42, 1, 7));
-    assert(result.update_nullifier != get_update_nullifier(42, 0, 7));
+    assert(result.update_nullifier == get_update_nullifier(42, 1));
+    assert(result.update_nullifier != get_update_nullifier(42, 0));
     assert(result.nonce_nullifier == get_nonce_nullifier(42, fixture_keystore().eth_address, 1));
 }
 
@@ -282,7 +278,6 @@ fn signed_later_registration_rejects_non_owner_authorization() {
     };
     let _ = main(
         1,
-        8,
         7,
         7,
         config.get_registry_leaf(),

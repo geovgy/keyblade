@@ -20,7 +20,7 @@ fn depth_hasher(input: [Field; REGISTRY_TREE_DEPTH]) -> Field {
 fn main(
     registry_new_leaves: pub [Field; REGISTRY_BATCH_SIZE],
     nonce_nullifiers: pub [Field; REGISTRY_BATCH_SIZE],
-    update_nullifiers: pub [Field; REGISTRY_BATCH_SIZE],
+    update_nullifier_keys: pub [Field; REGISTRY_BATCH_SIZE],
     registry_leaves_length: pub u32,
     registry_init_zero: pub Field,
     registry_last_subtrees: [[Field; 2]; REGISTRY_TREE_DEPTH],
@@ -33,8 +33,9 @@ fn main(
     nullifier_prev_leaves: [IMTProof<NULLIFIER_TREE_DEPTH>; NULLIFIER_BATCH_SIZE],
     nullifier_new_leaves: [IMTProof<NULLIFIER_TREE_DEPTH>; NULLIFIER_BATCH_SIZE],
     ) -> pub (Field, u32, Field, Field, Field, [[Field; 2]; REGISTRY_TREE_DEPTH], [Field; NULLIFIER_BATCH_SIZE], [Field; NULLIFIER_BATCH_SIZE]) {
-    // Insert each nonce nullifier immediately before its real or fake update
-    // nullifier, binding both keys and values to the registry change's outputs.
+    // The caller derives update_nullifier_keys as hash([tree_epoch, update_nullifier])
+    // from RegistryChange. Insert each nonce nullifier before its epoch-scoped
+    // update key; nullifier-tree keys and values are identical.
     for i in 0..REGISTRY_BATCH_SIZE {
         assert(
             nullifier_new_leaves[2 * i].leafKey == nonce_nullifiers[i],
@@ -45,12 +46,12 @@ fn main(
             "nonce nullifier value mismatch",
         );
         assert(
-            nullifier_new_leaves[2 * i + 1].leafKey == update_nullifiers[i],
-            "update nullifier key mismatch",
+            nullifier_new_leaves[2 * i + 1].leafKey == update_nullifier_keys[i],
+            "update nullifier leaf key mismatch",
         );
         assert(
-            nullifier_new_leaves[2 * i + 1].leafValue == update_nullifiers[i],
-            "update nullifier value mismatch",
+            nullifier_new_leaves[2 * i + 1].leafValue == update_nullifier_keys[i],
+            "update nullifier leaf value mismatch",
         );
     }
     let nullifier_tree = IndexedMerkleTree::new(hasher, nullifier_hasher);

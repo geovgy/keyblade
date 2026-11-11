@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use indexed_merkle_tree::IMTProof;
-use shared::{hash, proofs::RecursiveInnerProof};
+use shared::{get_nullifier_leaf_key, hash, proofs::RecursiveInnerProof};
 use signer::{ECRecoverSig, Signer};
 
 global SECRET: Field = 42;
@@ -87,7 +87,6 @@ fn bootstrap_registration() {
         SECRET,
         0,
         EPOCH,
-        EPOCH,
         0,
         0,
         0,
@@ -99,9 +98,7 @@ fn bootstrap_registration() {
     );
     assert(change.registry_leaf == keystore().get_registry_leaf());
     assert(change.nonce_nullifier == get_nonce_nullifier(SECRET, ETH_ADDRESS, 0));
-    assert(
-        change.update_nullifier == get_registration_update_nullifier(SECRET, ETH_ADDRESS, 0, EPOCH),
-    );
+    assert(change.update_nullifier == get_registration_update_nullifier(SECRET, ETH_ADDRESS, 0));
 }
 
 #[test]
@@ -117,7 +114,6 @@ fn later_registration_checks_nonce_and_active_owner() {
         SECRET,
         1,
         EPOCH,
-        EPOCH,
         registry_root(),
         nonce_proof.root,
         nonce_proof.root,
@@ -128,9 +124,7 @@ fn later_registration_checks_nonce_and_active_owner() {
         Option::none(),
     );
     assert(change.nonce_nullifier == get_nonce_nullifier(SECRET, ETH_ADDRESS, 1));
-    assert(
-        change.update_nullifier == get_registration_update_nullifier(SECRET, ETH_ADDRESS, 1, EPOCH),
-    );
+    assert(change.update_nullifier == get_registration_update_nullifier(SECRET, ETH_ADDRESS, 1));
 }
 
 #[test]
@@ -143,7 +137,6 @@ fn previous_nonce_and_owner_can_be_in_different_nullifier_trees() {
         keystore(),
         SECRET,
         1,
-        EPOCH + 1,
         EPOCH,
         registry_root(),
         owner.nullifier_proof.root,
@@ -158,7 +151,7 @@ fn previous_nonce_and_owner_can_be_in_different_nullifier_trees() {
 }
 
 fn owner_with_nonce_tree(nonce_proof: IMTProof<3>) -> KeystoreProof<3, 3> {
-    let excluded_key = get_update_nullifier(SECRET, 1, EPOCH);
+    let excluded_key = get_nullifier_leaf_key(EPOCH, get_update_nullifier(SECRET, 1));
     let predecessor = if std::field::bn254::gt(excluded_key, nonce_proof.leafKey) {
         nonce_proof
     } else {
@@ -177,7 +170,7 @@ fn owner_with_nonce_tree(nonce_proof: IMTProof<3>) -> KeystoreProof<3, 3> {
 }
 
 #[test]
-fn update_nullifies_the_replaced_leaf_index_and_epoch() {
+fn update_returns_the_raw_nullifier_for_the_replaced_leaf() {
     let nonce_proof = tail_proof(
         get_nonce_nullifier(SECRET, ETH_ADDRESS, 0),
         get_nonce_nullifier(SECRET, ETH_ADDRESS, 0),
@@ -209,7 +202,7 @@ fn update_nullifies_the_replaced_leaf_index_and_epoch() {
     );
     assert(change.registry_leaf == replacement.get_registry_leaf());
     assert(change.nonce_nullifier == get_nonce_nullifier(SECRET, ETH_ADDRESS, 1));
-    assert(change.update_nullifier == get_update_nullifier(SECRET, owner.leaf_index, EPOCH));
+    assert(change.update_nullifier == get_update_nullifier(SECRET, owner.leaf_index));
 }
 
 #[test(should_fail_with = "previous nonce key mismatch")]
@@ -282,7 +275,7 @@ fn cannot_truncate_a_leaf_index_to_evade_revocation() {
 
 #[test(should_fail)]
 fn revoked_leaf_cannot_authorize() {
-    let nullifier = get_update_nullifier(SECRET, 1, EPOCH);
+    let nullifier = get_nullifier_leaf_key(EPOCH, get_update_nullifier(SECRET, 1));
     let proof = membership(tail_proof(nullifier, nullifier));
     let (signature, message) = signature_fixture();
     let _ = proof.authorize(
@@ -294,6 +287,28 @@ fn revoked_leaf_cannot_authorize() {
         Option::some(signature),
         Option::none(),
     );
+}
+
+#[test]
+fn revocation_for_another_epoch_does_not_revoke_this_leaf() {
+    let raw_nullifier = get_update_nullifier(SECRET, 1);
+    let current_key = get_nullifier_leaf_key(EPOCH, raw_nullifier);
+    let other_epoch_key = get_nullifier_leaf_key(EPOCH + 1, raw_nullifier);
+    let stored = tail_proof(other_epoch_key, other_epoch_key);
+    let predecessor = if std::field::bn254::gt(current_key, other_epoch_key) {
+        stored
+    } else {
+        IMTProof::new(
+            0,
+            0,
+            1,
+            other_epoch_key,
+            0,
+            stored.root,
+            [stored.to_leaf_hash(hash), 0, 0],
+        )
+    };
+    membership(predecessor).verify_active(registry_root(), stored.root, EPOCH, SECRET);
 }
 
 #[test(should_fail_with = "Merkle leaf membership check failed")]

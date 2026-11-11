@@ -11,10 +11,10 @@ use signer::ECRecoverSig;
 
 mod tests;
 
-// keccak256("AccountConfig(uint256 chainId,uint256 account,uint256 keystoreLeaf,uint256 nonce,uint256 treeEpoch,uint256 previousTreeEpoch,uint256 previousLeafIndex,bool isRegistering)")
+// keccak256("AccountConfig(uint256 chainId,uint256 account,uint256 keystoreLeaf,uint256 nonce,uint256 previousTreeEpoch,uint256 previousLeafIndex,bool isRegistering)")
 global ACCOUNT_CONFIG_TYPEHASH: [u8; 32] = [
-    0x1c, 0xe4, 0x42, 0xb5, 0x98, 0xc8, 0x19, 0x59, 0x0a, 0xa8, 0x19, 0x63, 0x45, 0xe7, 0xf8, 0x58,
-    0xa2, 0xca, 0xbe, 0x39, 0xa5, 0x31, 0x00, 0x83, 0x23, 0x03, 0xb1, 0xa5, 0x2d, 0x15, 0x56, 0x88,
+    0x64, 0xe9, 0x2b, 0xa1, 0xdb, 0x92, 0xcc, 0x05, 0x06, 0x56, 0x09, 0x4b, 0x55, 0x12, 0x7c, 0xc6,
+    0x0c, 0xe1, 0x0b, 0xdd, 0xa4, 0xce, 0x8c, 0x82, 0xbe, 0x85, 0x9e, 0x7e, 0x52, 0xd8, 0x5a, 0x82,
 ];
 
 fn get_eip712_hashed_message(
@@ -22,7 +22,6 @@ fn get_eip712_hashed_message(
     chain_id: Field,
     keystore: Keystore,
     nonce: Field,
-    new_tree_epoch: Field,
     previous_tree_epoch: Field,
     previous_leaf_index: Field,
     is_registering: bool,
@@ -32,23 +31,22 @@ fn get_eip712_hashed_message(
         keystore.get_account_address(),
         keystore.get_registry_leaf(),
         nonce,
-        new_tree_epoch,
         previous_tree_epoch,
         previous_leaf_index,
         is_registering as Field,
     ];
     // EIP-712 uses ABI-encoded 32-byte slots, including the full field-sized account.
-    let mut encoded: [u8; 288] = [0; 288];
+    let mut encoded: [u8; 256] = [0; 256];
     for i in 0..32 {
         encoded[i] = ACCOUNT_CONFIG_TYPEHASH[i];
     }
-    for i in 0..8 {
+    for i in 0..7 {
         let bytes: [u8; 32] = fields[i].to_be_bytes();
         for j in 0..32 {
             encoded[32 + i * 32 + j] = bytes[j];
         }
     }
-    let struct_hash = keccak256(encoded, 288);
+    let struct_hash = keccak256(encoded, 256);
     keccak256([0x19, 0x01].concat(domain).concat(struct_hash), 66)
 }
 
@@ -60,13 +58,13 @@ pub struct RegistrySetResult {
     pub eip712_domain_lo: Field,
 }
 
-// The verifier must trust each root together with its public epoch, insert the
-// new registry leaf in new_tree_epoch, and reject reused nonce/update nullifiers.
+// The verifier must trust each root together with its public epoch and reject
+// reused nonce nullifiers and epoch-scoped update-nullifier keys. The insertion
+// epoch is chosen externally and is not bound into the registration proof.
 // The nonce root is trusted separately so the previous nonce and owner leaf can
 // come from different trees.
 fn main(
     chain_id: pub Field,
-    new_tree_epoch: pub Field,
     auth_tree_epoch: pub Field,
     previous_tree_epoch: pub Field,
     auth_registry_root: pub Field,
@@ -95,7 +93,6 @@ fn main(
         chain_id,
         new_keystore,
         nonce,
-        new_tree_epoch,
         previous_tree_epoch,
         previous_leaf_index,
         is_registering,
@@ -105,7 +102,6 @@ fn main(
             new_keystore,
             nullifying_secret,
             nonce,
-            new_tree_epoch,
             auth_tree_epoch,
             auth_registry_root,
             auth_nullifier_root,

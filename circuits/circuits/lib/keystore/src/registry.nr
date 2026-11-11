@@ -13,7 +13,7 @@ use signer::ECRecoverSig;
 pub struct RegistryChange {
     pub registry_leaf: Field,
     pub nonce_nullifier: Field,
-    pub update_nullifier: Field,
+    pub update_nullifier: Field, // Raw nullifier; the caller applies the tree epoch to derive its leaf key.
 }
 
 pub fn authorize_owner<let R: u32, let N: u32>(
@@ -47,7 +47,6 @@ pub fn register_keystore<let R: u32, let N: u32>(
     keystore: Keystore,
     nullifying_secret: NullifyingSecret,
     nonce: Field,
-    new_tree_epoch: Field,
     auth_tree_epoch: Field,
     auth_registry_root: Field,
     auth_nullifier_root: Field,
@@ -90,7 +89,6 @@ pub fn register_keystore<let R: u32, let N: u32>(
             nullifying_secret,
             keystore.eth_address,
             nonce,
-            new_tree_epoch,
         ),
     }
 }
@@ -147,10 +145,6 @@ pub fn update_keystore<let R: u32, let N: u32>(
     RegistryChange {
         registry_leaf: keystore.get_registry_leaf(),
         nonce_nullifier: get_nonce_nullifier(nullifying_secret, keystore.eth_address, nonce),
-        update_nullifier: get_update_nullifier(
-            nullifying_secret,
-            previous.leaf_index,
-            previous_tree_epoch,
-        ),
+        update_nullifier: get_update_nullifier(nullifying_secret, previous.leaf_index),
     }
 }
