@@ -1,328 +1,147 @@
-use keystore::{Keystore, utils::{StealthAccount, compute_stealth_address, get_account_nullifier}};
-use signer::Signer;
-use eip712;
-use merkle::hash;
-use ecrecover::ecrecover;
+use indexed_merkle_tree::IMTProof;
+use keccak256::keccak256;
+use keystore::{Keystore, KeystoreProof, registry::{register_keystore, update_keystore}};
+use shared::{
+    constants::{NULLIFIER_TREE_DEPTH, REGISTRY_TREE_DEPTH},
+    proofs::RecursiveInnerProof,
+    split_hashed_message,
+    types::NullifyingSecret,
+};
+use signer::ECRecoverSig;
 
-struct SignerPermission {
-    address: Field, // Restrict signer to only update keystore of this address (0 = any)
-    chain_id: Field, // 0 = all
-    valid_until: u32, // 0 = infinite
-    keystore_root: Field // Restrict signer to only update to this keystore root (0 = any)
-}
+mod tests;
 
-// EIP712 struct signed by `eth_address` or keystore signer to register/update account
-// Once registered, only `keystore_root` can be updated
-// struct AccountConfig {
-//     chain_id: Field,
-//     address: Field,
-//     keystore_root: Field,
-// }
+// keccak256("AccountConfig(uint256 chainId,uint256 account,uint256 keystoreLeaf,uint256 nonce,uint256 treeEpoch,uint256 previousTreeEpoch,uint256 previousLeafIndex,bool isRegistering)")
+global ACCOUNT_CONFIG_TYPEHASH: [u8; 32] = [
+    0x1c, 0xe4, 0x42, 0xb5, 0x98, 0xc8, 0x19, 0x59, 0x0a, 0xa8, 0x19, 0x63, 0x45, 0xe7, 0xf8, 0x58,
+    0xa2, 0xca, 0xbe, 0x39, 0xa5, 0x31, 0x00, 0x83, 0x23, 0x03, 0xb1, 0xa5, 0x2d, 0x15, 0x56, 0x88,
+];
 
-global ACCOUNT_CONFIG_TYPEHASH: [u8; 32] = [0; 32]; // TODO: Compute and set actual typehash
-
-fn get_eip712_hashed_message(eip712_domain: [u8; 32], struct_typehash: [u8; 32], chain_id: Field, address: Field, keystore_root: Field) -> [u8; 32] {
-    let chain_id_bytes: [u8; 4] = chain_id.to_be_bytes();
-    let address_bytes: [u8; 20] = address.to_be_bytes();
-    let keystore_root_bytes: [u8; 32] = keystore_root.to_be_bytes();
-
-    // abi.encode(...) for the struct fields, excluding the typehash prefix that
-    // `to_struct_hash` prepends internally.
-    let mut encoded: [u8; 56] = [0; 56];
+fn get_eip712_hashed_message(
+    domain: [u8; 32],
+    chain_id: Field,
+    keystore: Keystore,
+    nonce: Field,
+    new_tree_epoch: Field,
+    previous_tree_epoch: Field,
+    previous_leaf_index: Field,
+    is_registering: bool,
+) -> [u8; 32] {
+    let fields = [
+        chain_id,
+        keystore.get_account_address(),
+        keystore.get_registry_leaf(),
+        nonce,
+        new_tree_epoch,
+        previous_tree_epoch,
+        previous_leaf_index,
+        is_registering as Field,
+    ];
+    // EIP-712 uses ABI-encoded 32-byte slots, including the full field-sized account.
+    let mut encoded: [u8; 288] = [0; 288];
     for i in 0..32 {
-        if i < 4 { encoded[i] = chain_id_bytes[i]; }
-        if i < 20 { encoded[4 + i] = address_bytes[i]; }
-        encoded[24 + i] = keystore_root_bytes[i];
+        encoded[i] = ACCOUNT_CONFIG_TYPEHASH[i];
     }
-
-    let struct_hash = eip712::to_struct_hash(struct_typehash, encoded);
-    eip712::hash_typed_data_v4(eip712_domain, struct_hash)
+    for i in 0..8 {
+        let bytes: [u8; 32] = fields[i].to_be_bytes();
+        for j in 0..32 {
+            encoded[32 + i * 32 + j] = bytes[j];
+        }
+    }
+    let struct_hash = keccak256(encoded, 288);
+    keccak256([0x19, 0x01].concat(domain).concat(struct_hash), 66)
 }
 
-fn register_keystore(
-    chain_id: Field, // pub
-    tree_number: Field,
-    id: Field,
-    eth_address: Field,
-    account_root: Field,
-    message: [u8; 32],
-    pub_key_x: [u8; 32],
-    pub_key_y: [u8; 32],
-    signature: [u8; 64],
-) -> (Field, Field, Field) { // Outputs the registry leaf and the nullifier hash
-    let mut address = ecrecover(pub_key_x, pub_key_y, signature, message);
-    assert(address == eth_address, "Invalid ecrecover");
-    assert(account_root != 0, "Invalid keystore root");
-    if id != 0 {
-        let id_bytes: [u8; 32] = id.to_be_bytes();
-        let eth_address_bytes: [u8; 20] = eth_address.to_be_bytes();
-        address = compute_stealth_address(id_bytes, eth_address_bytes);
-    }
-    let account = hash([chain_id, address]);
-    
-    let registry_leaf = hash([account, account_root]);
-    let nullifier = get_account_nullifier(id, account, std::field::bytes32_to_field(pub_key_x), std::field::bytes32_to_field(pub_key_y));
-    let dummy_nullifier_leaf = hash([tree_number, account, nullifier]);
-    (registry_leaf, nullifier, dummy_nullifier_leaf)
+pub struct RegistrySetResult {
+    pub registry_leaf: Field,
+    pub nonce_nullifier: Field,
+    pub update_nullifier: Field,
+    pub eip712_domain_hi: Field,
+    pub eip712_domain_lo: Field,
 }
 
-fn update_keystore(
-    enforce_permission: bool,
-    timestamp: u32,
-    chain_id: Field, // pub
-    tree_number: Field,
-    old_registry_root: Field, // pub
-    old_nullifier_root: Field, // pub
-    address: Field,
-    admin: Option<StealthAccount>,
-    new_account_root: Field,
-    old_account_root: Field,
-    message: [u8; 32],
-    pub_key_x: [u8; 32],
-    pub_key_y: [u8; 32],
-    signature: [u8; 64],
-    signer_scheme: u8,
-    signer_role: Field,
-    signer_permission: SignerPermission,
-    auth_account_root: Field,
-    auth_registry_root: Field,
-    auth_nullifier_root: Field,
-    auth_account_index: Field,
-    auth_account_siblings: [Field; 20],
-    auth_registry_index: Field,
-    auth_registry_siblings: [Field; 32],
-    auth_nullifier_low_idx: u32,
-    auth_nullifier_low_value: Field,
-    auth_nullifier_next_idx: u32,
-    auth_nullifier_next_value: Field,
-    auth_nullifier_siblings: [Field; 64],
-    old_registry_index: Field,
-    old_registry_siblings: [Field; 32],
-    old_nullifier_low_idx: u32,
-    old_nullifier_low_value: Field,
-    old_nullifier_next_idx: u32,
-    old_nullifier_next_value: Field,
-    old_nullifier_siblings: [Field; 64]
-) -> (Field, Field, Field, Field) {
-    let account = hash([chain_id, address]);
-    let mut auth_account = account;
-    let is_admin = admin.is_some();
-    
-    let old_keystore = Keystore::new(
-        account,
-        old_account_root,
-        old_registry_root,
-        old_nullifier_root
-    );
-    
-    if is_admin {
-        let id_bytes: [u8; 32] = admin.unwrap().id.to_be_bytes();
-        let addr_bytes: [u8; 20] = admin.unwrap().origin_address.to_be_bytes();
-        let computed_stealth_addr = compute_stealth_address(id_bytes, addr_bytes);
-        assert(address == computed_stealth_addr, "address and computed stealth address mismatch");
-        auth_account = hash([chain_id, admin.unwrap().origin_address]);
-    }
-
-    let signer = Signer::new(
-        pub_key_x, 
-        pub_key_y, 
-        signer_scheme, 
-        signer_role
-    );
-    let auth_keystore = Keystore::new(
-        auth_account,
-        auth_account_root,
-        auth_registry_root,
-        auth_nullifier_root
-    );
-    auth_keystore.verify_signature(
-        signer, 
-        signature, 
-        message, 
-        auth_account_index, 
-        auth_account_siblings, 
-        auth_registry_index, 
-        auth_registry_siblings,
-        auth_nullifier_low_idx,
-        auth_nullifier_low_value,
-        auth_nullifier_next_idx,
-        auth_nullifier_next_value,
-        auth_nullifier_siblings,
-    );
-
-    let old_keystore = Keystore::new(
-        account,
-        old_account_root,
-        old_registry_root,
-        old_nullifier_root
-    );
-
-    if (!is_admin) {
-        // Verify old keystore is valid
-        old_keystore.verify_account_in_registry(old_registry_index, old_registry_siblings);
-        old_keystore.verify_exclusion_from_nullifier_tree(old_registry_index, old_nullifier_low_idx, old_nullifier_low_value, old_nullifier_next_idx, old_nullifier_next_value, old_nullifier_siblings);
-    }
-
-    let new_keystore = Keystore::new(
-        account,
-        new_account_root,
-        old_registry_root,
-        old_nullifier_root
-    );
-
-    // Verify signer permission
-    let role_bytes: [u8; 32] = signer_role.to_be_bytes();
-    if (enforce_permission) {
-        let hashedPermission = hash([signer_permission.chain_id, signer_permission.valid_until as Field, signer_permission.keystore_root]);
-        let hashedPermission_bytes: [u8; 32] = hashedPermission.to_be_bytes();
-        for i in 0..20 {
-            assert(role_bytes[i + 12] == hashedPermission_bytes[i], "Invalid signer permission");
-        }
-        if (signer_permission.address != 0) {
-            assert(signer_permission.address == address, "Signer permission address and address do not match");
-        }
-        // Check validity
-        if (signer_permission.valid_until != 0) {
-            assert(signer_permission.valid_until >= timestamp, "Signer permission valid until is less than timestamp");
-        }
-        if (signer_permission.chain_id != 0) {
-            assert(signer_permission.chain_id == chain_id, "Signer permission chain id and chain id do not match");
-        }
-        if (signer_permission.keystore_root != 0) {
-            assert(signer_permission.keystore_root == new_account_root, "Signer permission keystore root and new account root do not match");
-        }
-    }
-
-    // Returns the nullifier hash to be added to the nullifier tree
-    let nullifier_leaf = old_keystore.get_nullifier(old_registry_index);
-    let registry_leaf = new_keystore.get_registry_leaf();
-    let dummy_register_nullifier = hash([tree_number, account, nullifier_leaf]);
-    (role_bytes[0] as Field, registry_leaf, dummy_register_nullifier, nullifier_leaf)
-}
-
+// The verifier must trust each root together with its public epoch, insert the
+// new registry leaf in new_tree_epoch, and reject reused nonce/update nullifiers.
+// The nonce root is trusted separately so the previous nonce and owner leaf can
+// come from different trees.
 fn main(
+    chain_id: pub Field,
+    new_tree_epoch: pub Field,
+    auth_tree_epoch: pub Field,
+    previous_tree_epoch: pub Field,
+    auth_registry_root: pub Field,
+    auth_nullifier_root: pub Field,
+    previous_registry_root: pub Field,
+    previous_nullifier_root: pub Field,
+    nonce_nullifier_root: pub Field,
     eip712_domain: [u8; 32],
     is_registering: bool,
-    chain_id: pub Field, // pub
-    timestamp: pub u32, // pub
-    enforce_permission: pub bool,
-    new_tree_number: pub Field,
-    old_tree_number: pub Field,
-    auth_registry_root: pub Field, // pub
-    auth_nullifier_root: pub Field, // pub
-    old_registry_root: pub Field, // pub
-    old_nullifier_root: pub Field, // pub
-    address: Field,
-    admin: Option<StealthAccount>,
-    new_account_root: Field, // new account root to be registered/updated to
-    old_account_root: Field, // old account root to be updated from
-    pub_key_x: [u8; 32],
-    pub_key_y: [u8; 32],
-    signature: [u8; 64],
-    signer_scheme: u8,
-    signer_role: Field,
-    signer_permission: SignerPermission,
-    auth_account_root: Field,
-    auth_account_index: Field,
-    auth_account_siblings: [Field; 20],
-    auth_registry_index: Field,
-    auth_registry_siblings: [Field; 32],
-    auth_nullifier_low_idx: u32,
-    auth_nullifier_low_value: Field,
-    auth_nullifier_next_idx: u32,
-    auth_nullifier_next_value: Field,
-    auth_nullifier_siblings: [Field; 64],
-    old_registry_index: Field,
-    old_registry_siblings: [Field; 32],
-    old_nullifier_low_idx: u32,
-    old_nullifier_low_value: Field,
-    old_nullifier_next_idx: u32,
-    old_nullifier_next_value: Field,
-    old_nullifier_siblings: [Field; 64],
-) -> pub (Field, Field, Field, Field, Field, Field) {
-    // Compute EIP712 message for account config
-    // Note: Domain hash should be either a public input from contract or a circuit constant added post-deployment of contract
-
-    // Split 256-bit hash into two 128-bit halves for public output
-    // Each half fits safely within the BN254 scalar field
-    let mut eip712_domain_hi_bytes: [u8; 16] = [0; 16];
-    let mut eip712_domain_lo_bytes: [u8; 16] = [0; 16];
-    for i in 0..16 {
-        eip712_domain_hi_bytes[i] = eip712_domain[i];
-        eip712_domain_lo_bytes[i] = eip712_domain[i + 16];
-    }
-    let eip712_domain_hi = Field::from_be_bytes(eip712_domain_hi_bytes);
-    let eip712_domain_lo = Field::from_be_bytes(eip712_domain_lo_bytes);
-    let message = get_eip712_hashed_message(
-        eip712_domain, 
-        ACCOUNT_CONFIG_TYPEHASH,
-        chain_id,
-        address, 
-        new_account_root
-    );
-    if is_registering {
-        assert(new_tree_number == old_tree_number, "Mismatch registration tree numbers");
-        let mut id = 0;
-        let mut eth_address = address;
-        if admin.is_some() {
-            let stealth_account = admin.unwrap();
-            id = stealth_account.id;
-            eth_address = stealth_account.origin_address;
-        }
-        // Register keystore
-        let (registry_leaf, register_nullifier, dummy_update_nullifier) = register_keystore(
-            chain_id,
-            new_tree_number,
-            id,
-            eth_address,
-            new_account_root,
-            message,
-            pub_key_x,
-            pub_key_y,
-            signature,
-        );
-        let role_bytes: [u8; 32] = signer_role.to_be_bytes();
-        (role_bytes[0] as Field, registry_leaf, register_nullifier, dummy_update_nullifier, eip712_domain_hi, eip712_domain_lo)
+    new_keystore: Keystore,
+    nullifying_secret: NullifyingSecret,
+    nonce: Field,
+    owner: KeystoreProof<REGISTRY_TREE_DEPTH, NULLIFIER_TREE_DEPTH>,
+    previous: KeystoreProof<REGISTRY_TREE_DEPTH, NULLIFIER_TREE_DEPTH>,
+    previous_nonce_proof: IMTProof<NULLIFIER_TREE_DEPTH>,
+    signature: Option<ECRecoverSig>,
+    auth_proof: Option<RecursiveInnerProof>,
+) -> pub RegistrySetResult {
+    let previous_leaf_index = if is_registering {
+        0
     } else {
-        // Update keystore (as account or admin)
-        let (role, registry_leaf, dummy_register_nullifier, update_nullifier) = update_keystore(
-            enforce_permission,
-            timestamp, 
-            chain_id, 
-            old_tree_number, 
-            old_registry_root, 
-            old_nullifier_root, 
-            address, 
-            admin,
-            new_account_root, 
-            old_account_root,
-            message,
-            pub_key_x, 
-            pub_key_y, 
-            signature, 
-            signer_scheme, 
-            signer_role,
-            signer_permission,
-            auth_account_root,
+        previous.leaf_index
+    };
+    let message = get_eip712_hashed_message(
+        eip712_domain,
+        chain_id,
+        new_keystore,
+        nonce,
+        new_tree_epoch,
+        previous_tree_epoch,
+        previous_leaf_index,
+        is_registering,
+    );
+    let change = if is_registering {
+        register_keystore(
+            new_keystore,
+            nullifying_secret,
+            nonce,
+            new_tree_epoch,
+            auth_tree_epoch,
             auth_registry_root,
             auth_nullifier_root,
-            auth_account_index,
-            auth_account_siblings,
-            auth_registry_index,
-            auth_registry_siblings,
-            auth_nullifier_low_idx,
-            auth_nullifier_low_value,
-            auth_nullifier_next_idx,
-            auth_nullifier_next_value,
-            auth_nullifier_siblings,
-            old_registry_index,
-            old_registry_siblings,
-            old_nullifier_low_idx,
-            old_nullifier_low_value,
-            old_nullifier_next_idx,
-            old_nullifier_next_value,
-            old_nullifier_siblings
-        );
-        (role, registry_leaf, dummy_register_nullifier, update_nullifier, eip712_domain_hi, eip712_domain_lo)
+            nonce_nullifier_root,
+            owner,
+            previous_nonce_proof,
+            message,
+            signature,
+            auth_proof,
+        )
+    } else {
+        update_keystore(
+            new_keystore,
+            nullifying_secret,
+            nonce,
+            previous_tree_epoch,
+            previous_registry_root,
+            previous_nullifier_root,
+            previous,
+            auth_tree_epoch,
+            auth_registry_root,
+            auth_nullifier_root,
+            nonce_nullifier_root,
+            owner,
+            previous_nonce_proof,
+            message,
+            signature,
+            auth_proof,
+        )
+    };
+    let (eip712_domain_hi, eip712_domain_lo) = split_hashed_message(eip712_domain);
+    RegistrySetResult {
+        registry_leaf: change.registry_leaf,
+        nonce_nullifier: change.nonce_nullifier,
+        update_nullifier: change.update_nullifier,
+        eip712_domain_hi,
+        eip712_domain_lo,
     }
 }

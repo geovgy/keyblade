@@ -1,12 +1,12 @@
 import { Noir, type InputMap, type CompiledCircuit } from "@noir-lang/noir_js";
-import { Barretenberg, ProofData, UltraHonkBackend } from "@aztec/bb.js";
+import { Barretenberg, ProofData, UltraHonkBackend } from "@aztec-foundation/bb.js";
 
 // Note:
 // Please ensure you are using the correct versions for nargo and the proving backend.
 // CLI versions:
-// nargo: 1.0.0-beta.18
-// noirc: 1.0.0-beta.18+99bb8b5cf33d7669adbdef096b12d80f30b4c0c9
-// bb: 3.0.0-nightly.20260102
+// nargo: 1.0.0
+// noirc: 1.0.0
+// bb: 6.0.0
 
 export class Prover {
   circuit: CompiledCircuit

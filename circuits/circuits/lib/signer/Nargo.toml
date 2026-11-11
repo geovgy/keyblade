@@ -2,8 +2,8 @@
 name = "signer"
 type = "lib"
 authors = [""]
-compiler_version = ">=0.39.0"
+compiler_version = ">=1.0.0"
 
 [dependencies]
-poseidon = { tag = "v0.1.1", git = "https://github.com/noir-lang/poseidon" }
-ecrecover = { path = "../ecrecover" }
+shared = { path = "../shared" }
+ecrecover = { tag = "v1.0.3", git = "https://github.com/geovgy/ecrecover-noir" }

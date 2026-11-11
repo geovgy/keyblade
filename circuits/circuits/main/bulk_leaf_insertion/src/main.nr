@@ -1,28 +1,28 @@
 use merkle::batch_leaf_insertion;
-use poseidon::poseidon2::Poseidon2::{hash as poseidon_hash};
+use shared::{constants::REGISTRY_TREE_DEPTH, hash};
 
 fn hasher(input: [Field; 2]) -> Field {
-    poseidon_hash(input, 2)
+    hash(input)
 }
 
-fn depth_hasher(input: [Field; 20]) -> Field {
-    poseidon_hash(input, 20)
+fn depth_hasher(input: [Field; REGISTRY_TREE_DEPTH]) -> Field {
+    hash(input)
 }
 
 fn main(
     leaves: pub [Field; 8],
     numberOfLeaves: pub u32,
     initZero: pub Field,
-    lastSubtrees: [[Field; 2]; 20],
-    zeroes: [Field; 20]
-) -> pub (Field, u32, Field, Field, Field, [[Field; 2]; 20]) {
+    lastSubtrees: [[Field; 2]; REGISTRY_TREE_DEPTH],
+    zeroes: [Field; REGISTRY_TREE_DEPTH],
+) -> pub (Field, u32, Field, Field, Field, [[Field; 2]; REGISTRY_TREE_DEPTH]) {
     batch_leaf_insertion(
-        leaves, 
-        numberOfLeaves, 
-        initZero, 
-        lastSubtrees, 
+        leaves,
+        numberOfLeaves,
+        initZero,
+        lastSubtrees,
         zeroes,
         hasher,
-        depth_hasher
+        depth_hasher,
     )
 }

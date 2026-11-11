@@ -4,9 +4,8 @@ type = "bin"
 authors = [""]
 
 [dependencies]
-poseidon = { tag = "v0.1.1", git = "https://github.com/noir-lang/poseidon" }
 keystore = { path = "../../lib/keystore" }
+shared = { path = "../../lib/shared" }
 signer = { path = "../../lib/signer" }
-merkle = { path = "../../lib/merkle" }
-eip712 = { tag = "v0.1.0", git = "https://github.com/geovgy/eip712-noir" }
-ecrecover = { path = "../../lib/ecrecover" }
+keccak256 = { tag = "v0.1.3", git = "https://github.com/noir-lang/keccak256" }
+indexed_merkle_tree = { tag = "v0.1.0", git = "https://github.com/geovgy/indexed-merkle-tree" }

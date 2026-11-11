@@ -1,30 +1,49 @@
-use merkle::hash;
-use keccak256::keccak256;
+use indexed_merkle_tree::IMTProof;
+use shared::{hash, types::{EthereumAddress, NullifyingSecret}};
 
-pub struct StealthAccount {
-    pub id: Field,
-    pub origin_address: Field
+pub fn get_nonce_nullifier(
+    nullifying_secret: NullifyingSecret,
+    eth_address: EthereumAddress,
+    nonce: Field,
+) -> Field {
+    hash([nullifying_secret, eth_address, nonce])
 }
 
-pub fn get_account_nullifier(id: Field, address: Field, pubkey_x: Field, pubkey_y: Field) -> Field {
-    hash([id, address, pubkey_x, pubkey_y])
+pub fn get_update_nullifier(
+    nullifying_secret: NullifyingSecret,
+    previous_leaf_index: Field,
+    tree_epoch: Field,
+) -> Field {
+    hash([nullifying_secret, previous_leaf_index, tree_epoch, 0x1])
 }
 
-pub fn get_account(chain_id: Field, id: Field, eth_address: Field, admin: Field) -> Field {
-    let account_id = get_account_id(id, admin);
-    let account = hash([eth_address, account_id]);
-    hash([chain_id, account])
+// A pseudo update nullifier to make registers and updates indistinguishable to observers
+pub fn get_registration_update_nullifier(
+    nullifying_secret: NullifyingSecret,
+    eth_address: EthereumAddress,
+    nonce: Field,
+    tree_epoch: Field,
+) -> Field {
+    hash(
+        [nullifying_secret, hash([eth_address, nonce]), tree_epoch, 0x0],
+    )
 }
 
-pub fn get_account_id(id: Field, admin: Field) -> Field {
-    hash([id, admin])
-}
-
-pub fn compute_stealth_address(id: [u8; 32], eth_address: [u8; 20]) -> Field {
-    let hashed_addr = keccak256(id.concat(eth_address), 52);
-    let mut stealth_addr= [0; 20];
-    for i in 0..20 {
-        stealth_addr[i] = hashed_addr[i + 12];
+pub fn verify_previous_nonce<let N: u32>(
+    nullifier_root: Field,
+    nullifying_secret: NullifyingSecret,
+    eth_address: EthereumAddress,
+    nonce: Field,
+    previous_nonce_proof: IMTProof<N>,
+) {
+    if nonce != 0 {
+        let previous_nullifier = get_nonce_nullifier(nullifying_secret, eth_address, nonce - 1);
+        assert(previous_nonce_proof.root == nullifier_root, "previous nonce root mismatch");
+        assert(previous_nonce_proof.leafKey == previous_nullifier, "previous nonce key mismatch");
+        assert(
+            previous_nonce_proof.leafValue == previous_nullifier,
+            "previous nonce value mismatch",
+        );
+        previous_nonce_proof.verify(hash, hash);
     }
-    Field::from_be_bytes(stealth_addr)
 }

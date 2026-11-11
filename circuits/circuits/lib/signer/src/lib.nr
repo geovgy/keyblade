@@ -1,29 +1,62 @@
-use poseidon::poseidon2::Poseidon2;
-use ecrecover::secp256k1::PubKey;
+use ecrecover::ecrecover;
+use shared::{proofs::RecursiveInnerProof, split_hashed_message, types::EthereumAddress};
+
+mod tests;
+
+pub struct ECRecoverSig {
+    pub pub_key_x: [u8; 32],
+    pub pub_key_y: [u8; 32],
+    pub signature: [u8; 64],
+}
+
+impl ECRecoverSig {
+    pub fn verify_signature(self, address: EthereumAddress, hashed_message: [u8; 32]) {
+        let signer = ecrecover(
+            self.pub_key_x,
+            self.pub_key_y,
+            self.signature,
+            hashed_message,
+        );
+        assert(signer == address, "ecrecover signer is different address");
+    }
+}
 
 pub struct Signer {
-    pubkey: PubKey,
-    scheme: u8, // 0: EDDSA_POSEIDON, 1: ECDSA_SECP256K1
-    role: Field,
+    pub address: EthereumAddress,
+    pub is_owner: bool,
+    pub ecdsa_enabled: bool,
+    pub auth_proof_vk_hash: Field,
 }
 
 impl Signer {
-    pub fn new(pubkey_x: [u8; 32], pubkey_y: [u8; 32], scheme: u8, role: Field) -> Self {
-        assert(scheme == 1, "Invalid scheme"); // <- Only ECDSA_SECP256K1 is supported for now
-        let pubkey = PubKey::from_xy(pubkey_x, pubkey_y);
-        Self { pubkey, scheme, role }
+    pub fn new(
+        address: EthereumAddress,
+        is_owner: bool,
+        ecdsa_enabled: bool,
+        auth_proof_vk_hash: Field,
+    ) -> Self {
+        Self { address, is_owner, ecdsa_enabled, auth_proof_vk_hash }
     }
 
-    pub fn get_address(self) -> Field {
-        self.pubkey.to_eth_address()
-    }
-
-    pub fn to_keystore_leaf(self) -> Field {
-        let address = self.get_address();
-        Poseidon2::hash([address, self.scheme as Field, self.role], 3)
-    }
-
-    pub fn verify_signature(self, signature: [u8; 64], message: [u8; 32]) -> bool {
-        self.pubkey.verify_sig(signature, message)
+    pub fn verify_auth(
+        self,
+        message: [u8; 32],
+        signature: Option<ECRecoverSig>,
+        proof: Option<RecursiveInnerProof>,
+    ) -> (Field, Field) {
+        let (hashed_msg_hi, hashed_msg_lo) = split_hashed_message(message);
+        if signature.is_some() {
+            assert(self.ecdsa_enabled, "ecrecover is disabled");
+            signature.unwrap().verify_signature(self.address, message);
+        } else {
+            assert(proof.is_some(), "auth proof does not exist");
+            let p = proof.unwrap();
+            assert(
+                p.vk_hash == self.auth_proof_vk_hash,
+                "auth proof verification key hash mismatch",
+            );
+            p.verify([hashed_msg_hi, hashed_msg_lo]);
+        }
+        (hashed_msg_hi, hashed_msg_lo)
     }
 }

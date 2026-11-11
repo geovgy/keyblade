@@ -1,90 +1,98 @@
-use signer::Signer;
-use indexed_merkle_tree::IndexedMerkleTree;
-use merkle::{hash, assert_merkle_leaf_membership};
+use indexed_merkle_tree::IMTProof;
+use shared::{
+    get_account_address,
+    hash,
+    merkle::assert_merkle_leaf_membership,
+    proofs::RecursiveInnerProof,
+    types::{EthereumAddress, NullifyingPublicKey, NullifyingSecret},
+};
+use signer::{ECRecoverSig, Signer};
+use utils::get_update_nullifier;
+
 pub mod utils;
+pub mod registry;
+mod tests;
 
 pub struct Keystore {
-    id: Field,
-    root: Field,
-    registry_root: Field,
-    nullifier_root: Field,
+    pub eth_address: EthereumAddress,
+    pub nullifying_public_key: NullifyingPublicKey,
+    pub signer: Signer,
+}
+
+// Registry leaves are append-only. A leaf is active until its update nullifier
+// appears in the indexed nullifier tree for the leaf's epoch.
+pub struct KeystoreProof<let R: u32, let N: u32> {
+    pub keystore: Keystore,
+    pub leaf_index: Field,
+    pub registry_siblings: [Field; R],
+    pub nullifier_proof: IMTProof<N>,
 }
 
 impl Keystore {
     pub fn new(
-        id: Field, 
-        account_root: Field, 
-        registry_root: Field, 
-        nullifier_root: Field, 
+        eth_address: EthereumAddress,
+        nullifying_public_key: NullifyingPublicKey,
+        signer: Signer,
     ) -> Self {
-        Self {
-            id,
-            root: account_root,
-            registry_root,
-            nullifier_root,
-        }
+        Self { eth_address, nullifying_public_key, signer }
+    }
+
+    pub fn get_account_address(self) -> Field {
+        get_account_address(self.eth_address, self.nullifying_public_key)
     }
 
     pub fn get_registry_leaf(self) -> Field {
-        hash([self.id, self.root])
+        hash([
+            self.get_account_address(),
+            self.signer.address,
+            self.signer.is_owner as Field,
+            self.signer.ecdsa_enabled as Field,
+            self.signer.auth_proof_vk_hash,
+        ])
     }
 
-    pub fn get_nullifier(self, registry_index: Field) -> Field {
-        let leaf = self.get_registry_leaf();
-        hash([self.id, self.root, registry_index, leaf])
+    pub fn assert_nullifying_secret(self, nullifying_secret: NullifyingSecret) {
+        assert(
+            hash([nullifying_secret]) == self.nullifying_public_key,
+            "nullifying secret does not match keystore",
+        );
     }
+}
 
-    pub fn verify_signer_in_account<let N: u32>(
+impl<let R: u32, let N: u32> KeystoreProof<R, N> {
+    pub fn verify_active(
         self,
-        signer: Signer,
-        account_index: Field,
-        account_siblings: [Field; N]
+        registry_root: Field,
+        nullifier_root: Field,
+        tree_epoch: Field,
+        nullifying_secret: NullifyingSecret,
     ) {
-        assert_merkle_leaf_membership(self.root, signer.to_keystore_leaf(), account_index, account_siblings);
+        self.keystore.assert_nullifying_secret(nullifying_secret);
+        assert_merkle_leaf_membership(
+            registry_root,
+            self.keystore.get_registry_leaf(),
+            self.leaf_index,
+            self.registry_siblings,
+        );
+        assert(self.nullifier_proof.root == nullifier_root, "nullifier root mismatch");
+        self.nullifier_proof.verify_exclusion(
+            hash,
+            hash,
+            get_update_nullifier(nullifying_secret, self.leaf_index, tree_epoch),
+        );
     }
 
-    pub fn verify_account_in_registry<let N: u32>(
+    pub fn authorize(
         self,
-        registry_index: Field,
-        registry_siblings: [Field; N]
-    ) {
-        let leaf = self.get_registry_leaf();
-        assert_merkle_leaf_membership(self.registry_root, leaf, registry_index, registry_siblings);
-    }
-
-    pub fn verify_exclusion_from_nullifier_tree<let N: u32>(
-        self,
-        registry_index: Field,
-        nullifier_low_idx: u32,
-        nullifier_low_value: Field,
-        nullifier_next_idx: u32,
-        nullifier_next_value: Field,
-        nullifier_siblings: [Field; N]
-    ) {
-        let nullifier = self.get_nullifier(registry_index);
-        let nullifier_tree = IndexedMerkleTree::new(hash, hash);
-        nullifier_tree.verify_exclusion_proof(nullifier_low_idx, nullifier_low_value, nullifier_next_idx, nullifier_next_value, nullifier_low_value, self.nullifier_root, nullifier_siblings, nullifier);
-    }
-
-    pub fn verify_signature<let A: u32, let R: u32, let N: u32>(
-        self,
-        signer: Signer,
-        signature: [u8; 64],
+        registry_root: Field,
+        nullifier_root: Field,
+        tree_epoch: Field,
+        nullifying_secret: NullifyingSecret,
         message: [u8; 32],
-        account_index: Field,
-        account_siblings: [Field; A],
-        registry_index: Field,
-        registry_siblings: [Field; R],
-        nullifier_low_idx: u32,
-        nullifier_low_value: Field,
-        nullifier_next_idx: u32,
-        nullifier_next_value: Field,
-        nullifier_siblings: [Field; N]
-    ) {
-        self.verify_signer_in_account(signer, account_index, account_siblings);
-        self.verify_account_in_registry(registry_index, registry_siblings);
-        self.verify_exclusion_from_nullifier_tree(registry_index, nullifier_low_idx, nullifier_low_value, nullifier_next_idx, nullifier_next_value, nullifier_siblings);
-        let valid = signer.verify_signature(signature, message);
-        assert(valid, "Invalid signature");
+        signature: Option<ECRecoverSig>,
+        proof: Option<RecursiveInnerProof>,
+    ) -> (Field, Field) {
+        self.verify_active(registry_root, nullifier_root, tree_epoch, nullifying_secret);
+        self.keystore.signer.verify_auth(message, signature, proof)
     }
 }
