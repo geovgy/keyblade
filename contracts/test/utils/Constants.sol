@@ -2,7 +2,6 @@
 pragma solidity ^0.8.23;
 
 abstract contract Constants {
-    bytes internal MOCK_CROSS_L2_PROOF = bytes("");
     bytes internal MOCK_HONK_PROOF = bytes("");
 
     uint256 ACCOUNT_ROOT = 6214434192063993167152963164415520265044216875335371668873960657637712209838;

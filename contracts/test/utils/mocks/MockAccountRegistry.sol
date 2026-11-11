@@ -3,10 +3,9 @@ pragma solidity ^0.8.23;
 
 import {AccountRegistry} from "../../../src/core/AccountRegistry.sol";
 import {Keystore} from "../../../src/core/types/AccountRegistryTypes.sol";
-import {ICrossL2ProverV2} from "../../../src/utils/interfaces/ICrossL2ProverV2.sol";
 
 contract MockAccountRegistry  {
-    constructor(address poseidon2, ICrossL2ProverV2 crossL2Prover)  {}
+    constructor(address poseidon2)  {}
 
     // function mock_hashKeystore(Keystore calldata data) public view returns (bytes32) {
     //     return super._toTypedDataHash(data.account, data.root, data.nonce);

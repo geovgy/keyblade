@@ -1,33 +1,26 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.19;
 
-import {Node} from "../../utils/libraries/IndexedMerkleTree.sol";
-
 struct AccountEntry {
-    uint8   role;
-    uint256 timestamp;
-    uint256 treeNumber;
-    uint256 registryRoot;
-    uint256 nullifierRoot;
-    uint256 authRegistryRoot;
-    uint256 authNullifierRoot;
+    uint256 authTreeEpoch;
+    uint256 previousTreeEpoch;
+    uint256 authRootsHash;
+    uint256 previousRootsHash;
+    uint256 nonceRootsHash;
     uint256 registryLeaf;
-    uint256 updNullifier;
-    uint256 regNullifier;
+    uint256 nonceNullifier;
+    uint256 updateNullifier;
 }
 
-struct BatchInsertionEntry {
-    AccountEntry[] entries;
-    Node[] newNullifierNodes;
-    uint256[] lowNullifierIndices;
+struct NonceNullifierLeaf {
+    uint256 epoch;
+    uint256 leafIndex;
 }
 
 struct RegistrySignals {
     uint256 treeNumber;
     uint256 root;
     uint256 nullifierRoot;
-    uint64 sourceChainId;
-    bytes proof;
 }
 
 struct Keystore {

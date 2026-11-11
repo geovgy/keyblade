@@ -4,6 +4,7 @@ use keystore::{Keystore, KeystoreProof, registry::{register_keystore, update_key
 use shared::{
     constants::{NULLIFIER_TREE_DEPTH, REGISTRY_TREE_DEPTH},
     proofs::RecursiveInnerProof,
+    hash,
     split_hashed_message,
     types::NullifyingSecret,
 };
@@ -51,6 +52,9 @@ fn get_eip712_hashed_message(
 }
 
 pub struct RegistrySetResult {
+    pub auth_roots_hash: Field,
+    pub previous_roots_hash: Field,
+    pub nonce_roots_hash: Field,
     pub registry_leaf: Field,
     pub nonce_nullifier: Field,
     pub update_nullifier: Field,
@@ -58,20 +62,20 @@ pub struct RegistrySetResult {
     pub eip712_domain_lo: Field,
 }
 
-// The verifier must trust each root together with its public epoch and reject
-// reused nonce nullifiers and epoch-scoped update-nullifier keys. The insertion
-// epoch is chosen externally and is not bound into the registration proof.
-// The nonce root is trusted separately so the previous nonce and owner leaf can
-// come from different trees.
+// The verifier checks liveness of each root-pair hash and binds auth/previous
+// hashes to their public epochs. It rejects reused nonce and update nullifiers.
+// The nonce pair is separate so the previous nonce and owner may be in different
+// epochs. Individual registry and nullifier roots remain private.
 fn main(
     chain_id: pub Field,
     auth_tree_epoch: pub Field,
     previous_tree_epoch: pub Field,
-    auth_registry_root: pub Field,
-    auth_nullifier_root: pub Field,
-    previous_registry_root: pub Field,
-    previous_nullifier_root: pub Field,
-    nonce_nullifier_root: pub Field,
+    auth_registry_root: Field,
+    auth_nullifier_root: Field,
+    previous_registry_root: Field,
+    previous_nullifier_root: Field,
+    nonce_registry_root: Field,
+    nonce_nullifier_root: Field,
     eip712_domain: [u8; 32],
     is_registering: bool,
     new_keystore: Keystore,
@@ -134,6 +138,9 @@ fn main(
     };
     let (eip712_domain_hi, eip712_domain_lo) = split_hashed_message(eip712_domain);
     RegistrySetResult {
+        auth_roots_hash: hash([auth_registry_root, auth_nullifier_root]),
+        previous_roots_hash: hash([previous_registry_root, previous_nullifier_root]),
+        nonce_roots_hash: hash([nonce_registry_root, nonce_nullifier_root]),
         registry_leaf: change.registry_leaf,
         nonce_nullifier: change.nonce_nullifier,
         update_nullifier: change.update_nullifier,

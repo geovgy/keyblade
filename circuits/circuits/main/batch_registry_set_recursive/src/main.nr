@@ -5,7 +5,7 @@ global B: u32 = 2; // batch size
 fn main(
     chain_id: pub Field, // pub
     proofs: [UltraHonkZKProof; B],
-    public_inputs: pub [[Field; 10]; B], // registry_set public inputs excluding chain_id and eip712_domain_hi/lo
+    public_inputs: pub [[Field; 8]; B], // registry_set public inputs excluding chain_id and eip712_domain_hi/lo
     verification_key: UltraHonkVerificationKey,
     key_hash: Field,
     eip712_domain_hi: pub Field,

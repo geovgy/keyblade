@@ -99,6 +99,7 @@ fn signed_eip712_bootstrap_registration() {
         0,
         0,
         0,
+        123,
         nonce_proof().root,
         [0; 32],
         true,
@@ -111,6 +112,9 @@ fn signed_eip712_bootstrap_registration() {
         Option::some(registration_signature()),
         Option::none(),
     );
+    assert(result.auth_roots_hash == hash([0, 0]));
+    assert(result.previous_roots_hash == hash([0, 0]));
+    assert(result.nonce_roots_hash == hash([123, nonce_proof().root]));
     assert(result.registry_leaf == config.get_registry_leaf());
     assert(result.nonce_nullifier == get_nonce_nullifier(42, config.eth_address, 0));
     assert(result.update_nullifier == get_registration_update_nullifier(42, config.eth_address, 0));
@@ -128,6 +132,7 @@ fn signed_registration_cannot_change_the_committed_signer() {
         0,
         0,
         0,
+        123,
         nonce_proof().root,
         [0; 32],
         true,
@@ -201,6 +206,7 @@ fn signed_later_registration_uses_an_existing_owner() {
         nonce_proof().root,
         0,
         0,
+        123,
         nonce_proof().root,
         [0; 32],
         true,
@@ -249,6 +255,7 @@ fn signed_update_nullifies_target_leaf_instead_of_owner_leaf() {
         nonce_proof().root,
         root,
         nonce_proof().root,
+        123,
         nonce_proof().root,
         [0; 32],
         false,
@@ -284,6 +291,7 @@ fn signed_later_registration_rejects_non_owner_authorization() {
         nonce_proof().root,
         0,
         0,
+        123,
         nonce_proof().root,
         [0; 32],
         true,

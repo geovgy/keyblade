@@ -202,22 +202,11 @@ contract StealthAccountV08 is BaseAccount, TokenCallbackHandler, IERC1271, IMIST
     }
 
     function _isValidRegistryRoot(RegistrySignals memory registrySignals) internal view returns (bool) {
-        if (registrySignals.sourceChainId == block.chainid) {
-            return _registry.validRoots(
-                registrySignals.treeNumber, 
-                registrySignals.root,
-                registrySignals.nullifierRoot
-            );
-        } else {
-            (bool valid,) = _registry.validRoots(
-                registrySignals.treeNumber, 
-                registrySignals.root, 
-                registrySignals.nullifierRoot,
-                registrySignals.sourceChainId, 
-                registrySignals.proof
-            );
-            return valid;
-        }
+        return _registry.validRoots(
+            registrySignals.treeNumber,
+            registrySignals.root,
+            registrySignals.nullifierRoot
+        );
     }
 
     function _isPermissionedSigner(

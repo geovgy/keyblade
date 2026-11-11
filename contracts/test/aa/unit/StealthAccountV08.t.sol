@@ -8,14 +8,12 @@ import {BaseAccount} from "account-abstraction/core/BaseAccount.sol";
 import {PackedUserOperation} from "account-abstraction/core/UserOperationLib.sol";
 import {AccountRegistry} from "../../../src/core/AccountRegistry.sol";
 import {AccountRole, RegistrySignals, Keystore} from "../../../src/core/types/AccountRegistryTypes.sol";
-import {MockCrossL2Prover} from "../../utils/mocks/MockCrossL2Prover.sol";
 import {BaseERC4337V08Test} from "../../utils/BaseERC4337V08Test.sol";
 import {StealthAccountV08} from "../../../src/aa/accounts/StealthAccountV08.sol";
 import {StealthAccountFactory} from "../../../src/aa/accounts/StealthAccountFactory.sol";
 import {MockStealthAccountV08} from "../../utils/mocks/MockStealthAccountV08.sol";
 import {Poseidon2Yul_BN254} from "poseidon2-evm/bn254/yul/Poseidon2Yul.sol";
 import {IPoseidon2} from "poseidon2-evm/IPoseidon2.sol";
-import {HuffDeployer} from "foundry-huff/HuffDeployer.sol";
 import {MockVerifier} from "../../utils/mocks/MockVerifier.sol";
 import {IVerifier} from "../../../src/verifiers/interfaces/IVerifier.sol";
 
@@ -25,28 +23,21 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
     MockStealthAccountV08 internal account;
     AccountRegistry internal registry;
 
-    MockCrossL2Prover internal crossL2Prover;
-
-    uint256 internal dstChainFork;
-    string internal dstChainRpcUrl = "https://base-sepolia-rpc.publicnode.com";
-
-    uint64 sourceChainId;
+    uint64 initialChainId;
     uint256 ownerHash = 888888888888;
 
     function setUp() public {
-        sourceChainId = uint64(block.chainid);
+        initialChainId = uint64(block.chainid);
 
         // Create contracts
-        crossL2Prover = new MockCrossL2Prover();
-        // address poseidon2 = address(new Poseidon2Yul());
-        address poseidon2 = HuffDeployer.deploy("../lib/poseidon2-evm/src/bn254/huff/Poseidon2");
+        address poseidon2 = address(new Poseidon2Yul_BN254());
         MockVerifier mockVerifier = new MockVerifier();
-        registry = new AccountRegistry(IPoseidon2(poseidon2), crossL2Prover, IVerifier(address(mockVerifier)), new uint256[](0), new IVerifier[](0));
+        registry = new AccountRegistry(IPoseidon2(poseidon2), IVerifier(address(mockVerifier)));
         factory = new StealthAccountFactory();
         implementation = address(new MockStealthAccountV08(
             address(entryPoint()),
             address(registry),
-            sourceChainId
+            initialChainId
         ));
         account = MockStealthAccountV08(payable(factory.createAccount(
             address(implementation),
@@ -60,16 +51,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
         // Etch entrypoint
         _etchEntryPoint();
 
-        // Persist contracts for destination chain
-        vm.makePersistent(address(account));
-        vm.makePersistent(address(implementation));
-        vm.makePersistent(address(factory));
-        vm.makePersistent(address(registry));
-        vm.makePersistent(address(crossL2Prover));
-        vm.makePersistent(address(entryPoint()));
-
-        // Create fork chain for destination chain
-        dstChainFork = vm.createFork(dstChainRpcUrl);
     }
 
     function test_ownerHash() public view {
@@ -88,8 +69,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: bytes(""),
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -108,8 +87,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: MOCK_CROSS_L2_PROOF,
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -118,22 +95,10 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             })
         );
 
-        vm.selectFork(dstChainFork);
+        vm.chainId(uint256(initialChainId) + 1);
         vm.warp(1000001);
-        crossL2Prover.setValidateEventReturn(
-            uint32(sourceChainId),
-            address(registry),
-            bytes.concat(
-                keccak256("RootsUpdated(uint256,uint256,uint256,uint256,uint256)"),
-                bytes32(treeNumber),
-                bytes32(registryRoot),
-                bytes32(nullifierRoot)
-            ),
-            abi.encode(sourceChainId, block.timestamp),
-            true
-        );
 
-        assertNotEq(block.chainid, sourceChainId);
+        assertNotEq(block.chainid, initialChainId);
         assertEq(
             account.isValidSignature(message, signature),
             IERC1271.isValidSignature.selector
@@ -157,15 +122,13 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
         vm.deal(address(account), 0.5 ether);
         assertEq(address(account).balance, 0.5 ether);
 
-        // On same chain as MIST Registry
+        // Validate against the local registry
         userOp.signature = abi.encode(
             0,
             MOCK_HONK_PROOF, 
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: bytes(""),
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -183,8 +146,8 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
 
         assertEq(validationData, 0);
 
-        // On different chain than source chain
-        vm.selectFork(dstChainFork);
+        // After the local chain ID changes
+        vm.chainId(uint256(initialChainId) + 1);
         vm.warp(1000001);
         userOp.signature = abi.encode(
             0,
@@ -192,8 +155,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: MOCK_CROSS_L2_PROOF,
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -201,20 +162,8 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
                 permission: bytes("")
             })
         );
-        crossL2Prover.setValidateEventReturn(
-            uint32(sourceChainId),
-            address(registry),
-            bytes.concat(
-                keccak256("RootsUpdated(uint256,uint256,uint256,uint256,uint256)"),
-                bytes32(treeNumber),
-                bytes32(registryRoot),
-                bytes32(nullifierRoot)
-            ),
-            abi.encode(sourceChainId, block.timestamp),
-            true
-        );
 
-        assertNotEq(block.chainid, sourceChainId);
+        assertNotEq(block.chainid, initialChainId);
 
         vm.prank(address(entryPoint()));
         validationData = account.validateUserOp(
@@ -249,8 +198,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: bytes(""),
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -298,8 +245,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: bytes(""),
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -350,8 +295,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: bytes(""),
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -378,21 +321,8 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
         assertEq(validationData, 0);
 
         // Revert if chainId is not permitted
-        vm.selectFork(dstChainFork);
+        vm.chainId(uint256(initialChainId) + 1);
         vm.warp(1000001);
-
-        crossL2Prover.setValidateEventReturn(
-            uint32(sourceChainId),
-            address(registry),
-            bytes.concat(
-                keccak256("RootsUpdated(uint256,uint256,uint256,uint256,uint256)"),
-                bytes32(treeNumber),
-                bytes32(registryRoot),
-                bytes32(nullifierRoot)
-            ),
-            abi.encode(sourceChainId, block.timestamp),
-            true
-        );
 
         vm.prank(address(entryPoint()));
         validationData = account.validateUserOp(
@@ -426,8 +356,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: bytes(""),
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -486,8 +414,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: bytes(""),
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -545,8 +471,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: bytes(""),
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -630,15 +554,13 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             bytes("")
         );
         
-        // On same chain as MIST Registry
+        // Validate against the local registry
         userOp.signature = abi.encode(
             0,
             MOCK_HONK_PROOF, 
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: bytes(""),
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -657,9 +579,8 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
         assertEq(recipient.balance, 0.5 ether);
         assertEq(address(account).balance, 0.5 ether - prefund);
 
-
-        // On different chain than source chain
-        vm.selectFork(dstChainFork);
+        // After the local chain ID changes
+        vm.chainId(uint256(initialChainId) + 1);
         
         vm.deal((address(account)), 1 ether);
         uint256 prevBalance = recipient.balance;
@@ -671,8 +592,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: MOCK_CROSS_L2_PROOF,
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -680,25 +599,13 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
                 permission: bytes("")
             })
         );
-        crossL2Prover.setValidateEventReturn(
-            uint32(sourceChainId),
-            address(registry),
-            bytes.concat(
-                keccak256("RootsUpdated(uint256,uint256,uint256,uint256,uint256)"),
-                bytes32(treeNumber),
-                bytes32(registryRoot),
-                bytes32(nullifierRoot)
-            ),
-            abi.encode(sourceChainId, block.timestamp),
-            true
-        );
 
         userOp.nonce = 1;
         ops[0] = userOp;
 
         entryPoint().handleOps(ops, payable(bundler));
 
-        assertNotEq(block.chainid, sourceChainId);
+        assertNotEq(block.chainid, initialChainId);
         assertEq(recipient.balance, prevBalance + 0.5 ether);
         assertGe(address(account).balance, 0.5 ether - prefund);
         assertLe(address(account).balance, 0.5 ether);
@@ -727,15 +634,13 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             bytes("")
         );
         
-        // On same chain as MIST Registry
+        // Validate against the local registry
         userOp.signature = abi.encode(
             0,
             MOCK_HONK_PROOF, 
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: bytes(""),
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -762,9 +667,8 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
         assertEq(recipient.balance, 0.5 ether);
         assertEq(address(account).balance, 0.5 ether - prefund);
 
-
-        // On different chain than source chain
-        vm.selectFork(dstChainFork);
+        // After the local chain ID changes
+        vm.chainId(uint256(initialChainId) + 1);
         vm.warp(1000001);
         userOp.signature = abi.encode(
             0,
@@ -772,8 +676,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: MOCK_CROSS_L2_PROOF,
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -789,18 +691,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
                 )
             })
         );
-        crossL2Prover.setValidateEventReturn(
-            uint32(sourceChainId),
-            address(registry),
-            bytes.concat(
-                keccak256("RootsUpdated(uint256,uint256,uint256,uint256,uint256)"),
-                bytes32(treeNumber),
-                bytes32(registryRoot),
-                bytes32(nullifierRoot)
-            ),
-            abi.encode(sourceChainId, block.timestamp),
-            true
-        );
 
         vm.deal((address(account)), 1 ether);
         uint256 prevBalance = recipient.balance;
@@ -811,7 +701,7 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
         prefund = _getRequiredPrefund(userOp);
         entryPoint().handleOps(ops, payable(bundler));
 
-        assertNotEq(block.chainid, sourceChainId);
+        assertNotEq(block.chainid, initialChainId);
         assertEq(recipient.balance, prevBalance + 0.5 ether);
         assertGe(address(account).balance, 0.5 ether - prefund);
         assertLe(address(account).balance, 0.5 ether);
@@ -847,8 +737,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: bytes(""),
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -865,7 +753,7 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             })
         );
         
-        // On same chain as MIST Registry
+        // Validate against the local registry
         userOp.signature = signature;
         
         PackedUserOperation[] memory ops = new PackedUserOperation[](1);
@@ -895,23 +783,10 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
         assertEq(recipient.balance, 0.5 ether);
         assertEq(address(account).balance, 0.5 ether - prefund);
 
-        // On different chain than source chain
-        vm.selectFork(dstChainFork);
+        // After the local chain ID changes
+        vm.chainId(uint256(initialChainId) + 1);
         vm.warp(1000001);
         userOp.signature = signature;
-
-        crossL2Prover.setValidateEventReturn(
-            uint32(sourceChainId),
-            address(registry),
-            bytes.concat(
-                keccak256("RootsUpdated(uint256,uint256,uint256,uint256,uint256)"),
-                bytes32(treeNumber),
-                bytes32(registryRoot),
-                bytes32(nullifierRoot)
-            ),
-            abi.encode(sourceChainId, block.timestamp),
-            true
-        );
 
         vm.deal((address(account)), 1 ether);
         uint256 prevBalance = recipient.balance;
@@ -927,7 +802,7 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
 
         entryPoint().handleOps(ops, payable(bundler));
 
-        assertNotEq(block.chainid, sourceChainId);
+        assertNotEq(block.chainid, initialChainId);
         assertEq(recipient.balance, prevBalance + 0.5 ether);
         assertGe(address(account).balance, 0.5 ether - prefund);
         assertLe(address(account).balance, 0.5 ether);
@@ -962,8 +837,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: bytes(""),
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -980,7 +853,7 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             })
         );
         
-        // On same chain as MIST Registry
+        // Validate against the local registry
         userOp.signature = signature;
         
         PackedUserOperation[] memory ops = new PackedUserOperation[](1);
@@ -993,22 +866,9 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
         assertEq(recipient.balance, 0.5 ether);
         assertEq(address(account).balance, 0.5 ether - prefund);
 
-        // On different chain than source chain
-        vm.selectFork(dstChainFork);
+        // After the local chain ID changes
+        vm.chainId(uint256(initialChainId) + 1);
         vm.warp(1000001);
-
-        crossL2Prover.setValidateEventReturn(
-            uint32(sourceChainId),
-            address(registry),
-            bytes.concat(
-                keccak256("RootsUpdated(uint256,uint256,uint256,uint256,uint256)"),
-                bytes32(treeNumber),
-                bytes32(registryRoot),
-                bytes32(nullifierRoot)
-            ),
-            abi.encode(sourceChainId, block.timestamp),
-            true
-        );
 
         vm.deal((address(account)), 1 ether);
         uint256 prevBalance = recipient.balance;
@@ -1019,90 +879,10 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
         vm.expectRevert();
         entryPoint().handleOps(ops, payable(bundler));
 
-        assertNotEq(block.chainid, sourceChainId);
+        assertNotEq(block.chainid, initialChainId);
         assertEq(recipient.balance, prevBalance);
         assertEq(address(account).balance, 1 ether);
     }
-
-    // function test_execute_initCode() public {
-    //     uint256 newOwnerHash = 999999999999;
-    //     uint256 registryRoot = registry.currentRoot();
-    //     uint256 treeNumber = registry.currentTreeNumber();
-
-    //     vm.selectFork(dstChainFork);
-    //     vm.warp(1000001);
-    //     crossL2Prover.setValidateEventReturn(
-    //         uint32(sourceChainId),
-    //         address(registry),
-    //         bytes.concat(
-    //             keccak256("RootsUpdated(uint256,uint256,uint256,uint256,uint256)"),
-    //             bytes32(treeNumber),
-    //             bytes32(registryRoot),
-    //             bytes32(nullifierRoot)
-    //         ),
-    //         abi.encode(sourceChainId, block.timestamp),
-    //         true
-    //     );
-
-    //     address saAddress = factory.getAddress(
-    //         address(implementation),
-    //         newOwnerHash,
-    //         keccak256("salt")
-    //     );
-        
-    //     vm.deal((saAddress), 1 ether);
-    //     uint256 prevBalance = vm.addr(1).balance;
-
-    //     bytes memory callData = abi.encodeWithSelector(
-    //         BaseAccount.execute.selector,
-    //         vm.addr(1),
-    //         0.5 ether,
-    //         bytes("")
-    //     );
-
-    //     bytes memory initCode = bytes.concat(
-    //         bytes20(address(factory)), 
-    //         abi.encodeWithSignature(
-    //             "createAccount(address,uint256,bytes32)",
-    //             address(implementation),
-    //             newOwnerHash,
-    //             keccak256("salt")
-    //         )
-    //     );
-
-    //     PackedUserOperation memory userOp = _getUserOpWithInitCode(
-    //         saAddress,
-    //         0,
-    //         callData,
-    //         initCode
-    //     );
-        
-    //     userOp.signature = abi.encode(
-    //         MOCK_HONK_PROOF, 
-    //         RegistrySignals({
-    //             root: registryRoot,
-    //             treeNumber: treeNumber,
-    //             sourceChainId: sourceChainId,
-    //             proof: MOCK_CROSS_L2_PROOF
-    //         }),
-    //         StealthAccountV08.SignerRole({
-    //             role: uint8(AccountRole.ADMIN),
-    //             permission: bytes("")
-    //         })
-    //     );
-        
-    //     PackedUserOperation[] memory ops = new PackedUserOperation[](1);
-    //     ops[0] = userOp;
-
-    //     address bundler = vm.makeAddr("bundler");
-    //     entryPoint.handleOps(ops, payable(bundler));
-
-    //     (,uint256 saChainId) = StealthAccountV08(payable(saAddress)).registry();
-
-    //     assertNotEq(saChainId, block.chainid);
-    //     assertEq(vm.addr(1).balance, prevBalance + 0.5 ether);
-    //     assertEq(address(saAddress).balance, 0.5 ether);
-    // }
 
     function test_executeBatch_adminRole() public {
         vm.warp(1000000);
@@ -1136,15 +916,13 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             bytes("")
         );
 
-        // On same chain as MIST Registry
+        // Validate against the local registry
         userOp.signature = abi.encode(
             0,
             MOCK_HONK_PROOF, 
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: bytes(""),
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -1170,8 +948,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: MOCK_CROSS_L2_PROOF,
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -1181,20 +957,8 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
         );
 
         // On different chain than MIST Registry
-        vm.selectFork(dstChainFork);
+        vm.chainId(uint256(initialChainId) + 1);
         vm.warp(1000001);
-        crossL2Prover.setValidateEventReturn(
-            uint32(sourceChainId),
-            address(registry),
-            bytes.concat(
-                keccak256("RootsUpdated(uint256,uint256,uint256,uint256,uint256)"),
-                bytes32(treeNumber),
-                bytes32(registryRoot),
-                bytes32(nullifierRoot)
-            ),
-            abi.encode(sourceChainId, block.timestamp),
-            true
-        );
 
         vm.deal(address(account), 1.5 ether);
         uint256 prevBalance1 = recipient1.balance;
@@ -1206,7 +970,7 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
         prefund = _getRequiredPrefund(userOp);
         entryPoint().handleOps(ops, payable(bundler));
 
-        assertNotEq(block.chainid, sourceChainId);
+        assertNotEq(block.chainid, initialChainId);
         assertEq(recipient1.balance, prevBalance1 + 0.5 ether);
         assertEq(recipient2.balance, prevBalance2 + 0.5 ether);
         assertGe(address(account).balance, 0.5 ether - prefund);
@@ -1245,15 +1009,13 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             bytes("")
         );
 
-        // On same chain as MIST Registry
+        // Validate against the local registry
         userOp.signature = abi.encode(
             0,
             MOCK_HONK_PROOF, 
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: bytes(""),
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -1287,8 +1049,6 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
             RegistrySignals({
                 root: registryRoot,
                 treeNumber: treeNumber,
-                sourceChainId: sourceChainId,
-                proof: MOCK_CROSS_L2_PROOF,
                 nullifierRoot: nullifierRoot
             }),
             StealthAccountV08.SignerRole({
@@ -1298,20 +1058,8 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
         );
 
         // On different chain than MIST Registry
-        vm.selectFork(dstChainFork);
+        vm.chainId(uint256(initialChainId) + 1);
         vm.warp(1000001);
-        crossL2Prover.setValidateEventReturn(
-            uint32(sourceChainId),
-            address(registry),
-            bytes.concat(
-                keccak256("RootsUpdated(uint256,uint256,uint256,uint256,uint256)"),
-                bytes32(treeNumber),
-                bytes32(registryRoot),
-                bytes32(nullifierRoot)
-            ),
-            abi.encode(sourceChainId, block.timestamp),
-            true
-        );
 
         vm.deal(address(account), 1.5 ether);
         uint256 prevBalance1 = recipient1.balance;
@@ -1323,7 +1071,7 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
         prefund = _getRequiredPrefund(userOp);
         entryPoint().handleOps(ops, payable(bundler));
 
-        assertNotEq(block.chainid, sourceChainId);
+        assertNotEq(block.chainid, initialChainId);
         assertEq(recipient1.balance, prevBalance1 + 0.5 ether);
         assertEq(recipient2.balance, prevBalance2 + 0.5 ether);
         assertGe(address(account).balance, 0.5 ether - prefund);

@@ -5,23 +5,17 @@ import {Script, console2} from "forge-std/Script.sol";
 import {SafeSingletonDeployer} from "safe-singleton-deployer-sol/src/SafeSingletonDeployer.sol";
 
 import {AccountRegistry} from "../../src/core/AccountRegistry.sol";
-import {CrossChainBase} from "../utils/CrossChainBase.sol";
 
-contract DeployRegistry is Script, CrossChainBase {
+contract DeployRegistry is Script {
     function run() external {
         uint256 deployerPrivateKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
         bytes32 salt = keccak256(abi.encodePacked("MIST"));
-        address crossL2Prover = 0xcDa03d74DEc5B24071D1799899B2e0653C24e5Fa; // Polymer's CrossL2Prover contract on Sepolia testnets
-
-        require(_isSupportedChain(uint64(block.chainid)), "Chain ID is not supported");
+        address poseidon2 = vm.envAddress("POSEIDON2");
+        address verifier = vm.envAddress("REGISTRY_VERIFIER");
 
         // Compute addresses
         address registry = SafeSingletonDeployer.computeAddress(
-            type(AccountRegistry).creationCode,
-            abi.encode(
-                crossL2Prover
-            ),
-            salt
+            type(AccountRegistry).creationCode, abi.encode(poseidon2, verifier), salt
         );
 
         console2.log("\nComputed addresses...\n");
@@ -32,12 +26,7 @@ contract DeployRegistry is Script, CrossChainBase {
         address deployedAddress;
         if (registry.code.length == 0) {
             deployedAddress = SafeSingletonDeployer.broadcastDeploy(
-                deployerPrivateKey,
-                type(AccountRegistry).creationCode,
-                abi.encode(
-                    crossL2Prover
-                ),
-                salt
+                deployerPrivateKey, type(AccountRegistry).creationCode, abi.encode(poseidon2, verifier), salt
             );
             assert(deployedAddress == registry);
 

@@ -1,403 +1,165 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.23;
 
-import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {IAccountRegistry} from "./interfaces/IAccountRegistry.sol";
-import {ICrossL2ProverV2} from "../utils/interfaces/ICrossL2ProverV2.sol";
-import {RegistryHonkVerifierLib} from "../verifiers/libraries/RegistryHonkVerifierLib.sol";
-import {RegistryWithRoleHonkVerifierLib} from "../verifiers/libraries/RegistryWithRoleHonkVerifierLib.sol";
-import {RegistryWithAddressRoleHonkVerifierLib} from "../verifiers/libraries/RegistryWithAddressRoleHonkVerifierLib.sol";
-import {Keystore, RegistrySignals, AccountEntry, BatchInsertionEntry, ACL_REGISTRY_ADMIN_ROLE, ACL_REGISTRY_PERMIT_ROLE} from "./types/AccountRegistryTypes.sol";
-import {SNARK_SCALAR_FIELD, PROOF_TIMESTAMP_MARGIN} from "../utils/Constants.sol";
+import {AccountEntry, NonceNullifierLeaf} from "./types/AccountRegistryTypes.sol";
 import {IndexedMerkleTreeLib, IndexedMerkleTree, Node} from "../utils/libraries/IndexedMerkleTree.sol";
 import {IVerifier} from "../verifiers/interfaces/IVerifier.sol";
 import {LeanIMT, LeanIMTData} from "../utils/libraries/lean-imt/LeanIMT.sol";
 import {IPoseidon2} from "poseidon2-evm/IPoseidon2.sol";
 
-
-contract AccountRegistry is EIP712 {
+contract AccountRegistry is IAccountRegistry, EIP712 {
     using LeanIMT for LeanIMTData;
     using IndexedMerkleTreeLib for IndexedMerkleTree;
 
     IPoseidon2 public immutable poseidon2;
-
     IVerifier public immutable verifier;
 
-    // Only used if the contract is on a different chain
-    ICrossL2ProverV2 public immutable crossL2Prover;
-
-    // EIP712 struct signed by `eth_address` or keystore signer to register/update account
-    // Once registered, only `keystore_root` can be updated
-    // struct AccountConfig {
-    //     chain_id: Field,
-    //     address: Field,
-    //     keystore_root: Field,
-    // }
-
-    // EIP-712 Domain
-    bytes32 private constant ACCOUNT_CONFIG_TYPEHASH = keccak256("AccountConfig(uint32 chainId,address address,bytes32 keystoreRoot)");
     bytes32 private immutable eip712DomainHi;
     bytes32 private immutable eip712DomainLo;
 
     uint8 internal constant MERKLE_DEPTH = 32;
-    uint256 public constant ROOT_VALIDITY_DURATION = 300000; // 5 minutes
-    uint256 public constant BATCH_ONLY_DURATION = 3; // 3 seconds
-    uint256 private constant _INNER_PUBLIC_INPUTS = 12;
-    
-    uint256 internal _currentTreeNumber;
+    uint256 public constant ROOT_VALIDITY_DURATION = 300000;
+    uint256 public constant NO_LOW_NULLIFIER_INDEX = type(uint256).max;
 
-    uint256 public minimumBatchSize;
+    uint256 public currentEpoch;
+    mapping(uint256 epoch => LeanIMTData) internal _trees;
+    mapping(uint256 epoch => IndexedMerkleTree) internal _nullifierTrees;
 
-    mapping(uint256 size => IVerifier) internal _batchInsertionVerifiers;
+    // Each hash commits to registry and nullifier roots from the same epoch.
+    mapping(uint256 rootsHash => bool active) internal _activeRoots;
+    mapping(uint256 rootsHash => uint256 validUntil) internal _retiredRoots;
+    mapping(uint256 rootsHash => uint256 epoch) public rootsEpoch;
 
-    mapping(uint256 treeNumber => LeanIMTData) internal _trees;
-    mapping(uint256 treeNumber => IndexedMerkleTree) internal _nullifierTrees;
+    // Index zero is the nullifier tree sentinel, so {0, 0} always means unused.
+    mapping(uint256 nonceNullifier => NonceNullifierLeaf leaf) public nonceNullifierLeaves;
 
-    // Tree number => Merkle root => block number when replaced
-    mapping(uint256 treeNumber => mapping(uint256 root => uint256 timestamp)) internal _pastRegistryRoots;
-    mapping(uint256 treeNumber => mapping(uint256 root => uint256 timestamp)) internal _pastNullifierRoots;
-
-    // Registration nullifiers
-    mapping(uint256 regNullifier => bool used) internal _regNullifiers;
-
-    event AccountSet(
-        uint256 indexed registryTreeNumber, 
-        uint256 indexed registryIndex,
-        uint256 indexed registryLeaf, 
-        uint256 nullifierTreeNumber,
-        uint256 updNullifier, 
-        uint256 regNullifier,
-        bool inBatch,
-        uint256 batchStartIndex
-    );
-    event BatchInsertion(
-        uint256 indexed treeNumber, 
-        uint256 indexed startIndex, 
-        uint256 batchSize
-    );
-    event RootsUpdated(
-        uint256 indexed treeNumber, 
-        uint256 indexed registryRoot, 
-        uint256 indexed nullifierRoot, 
-        uint256 chainId, 
-        uint256 timestamp
-    );
-
-    error NotSourceChain();
-    error CannotBeSourceChain();
-    error CannotBeNullAddress();
-    error CannotBeZeroValue();
-    error MerkleRootCannotBeZero();
-    error InvalidRegistryTreeNumber();
-
-    constructor(
-        IPoseidon2 poseidon2_,
-        ICrossL2ProverV2 crossL2Prover_,
-        IVerifier verifier_,
-        uint256[] memory batchSizes_,
-        IVerifier[] memory batchInsertionVerifiers_
-    ) EIP712("AccountRegistry", "1") {
+    constructor(IPoseidon2 poseidon2_, IVerifier verifier_) EIP712("AccountRegistry", "1") {
         if (address(poseidon2_) == address(0)) revert CannotBeNullAddress();
-        if (address(crossL2Prover_) == address(0)) revert CannotBeNullAddress();
+        if (address(verifier_) == address(0)) revert CannotBeNullAddress();
         poseidon2 = poseidon2_;
-        crossL2Prover = crossL2Prover_;
         verifier = verifier_;
-        for (uint256 i; i < batchSizes_.length; i++) {
-            require(batchSizes_[i] > 0, "Batch size must be greater than 0");
-            if (address(batchInsertionVerifiers_[i]) == address(0)) revert CannotBeNullAddress();
-            _batchInsertionVerifiers[batchSizes_[i]] = batchInsertionVerifiers_[i];
-            if (i == 0 || batchSizes_[i] < minimumBatchSize) {
-                minimumBatchSize = batchSizes_[i];
-            }
-        }
-        _init(_currentTreeNumber);
+        _init(currentEpoch);
 
-        // Split 256-bit message hash into two 128-bit halves (matches circuit output)
-        uint256 domainHashUint = uint256(_domainSeparatorV4());
-        eip712DomainHi = bytes32(domainHashUint >> 128);
-        eip712DomainLo = bytes32(domainHashUint & type(uint128).max);
-    }
-
-    function broadcastRoots(uint256 treeNumber) external {
-        emit RootsUpdated(treeNumber, _trees[treeNumber].root(), _nullifierTrees[treeNumber].root, block.chainid, block.timestamp);
+        uint256 domainHash = uint256(_domainSeparatorV4());
+        eip712DomainHi = bytes32(domainHash >> 128);
+        eip712DomainLo = bytes32(domainHash & type(uint128).max);
     }
 
     function setAccount(AccountEntry calldata entry, bytes calldata proof) external {
-        _verifyAccountEntry(entry, proof);
-        _regNullifiers[entry.regNullifier] = true;
-        
-        (
-            uint256 treeNumber, 
-            uint256 newRegistryRoot, 
-            uint256 newNullifierRoot
-        ) = _insert(entry.treeNumber, entry.registryLeaf, entry.updNullifier, 0, false);
-        
-        uint256 registryLeafIndex = _trees[treeNumber].size - 1;
-        
-        emit RootsUpdated(
-            treeNumber, 
-            newRegistryRoot, 
-            newNullifierRoot, 
-            block.chainid, 
-            block.timestamp
-        );
-        emit AccountSet(
-            treeNumber, 
-            registryLeafIndex,
-            entry.registryLeaf, 
-            entry.treeNumber,
-            entry.updNullifier, 
-            entry.regNullifier,
-            false,
-            0
-        );
+        _setAccount(entry, proof, NO_LOW_NULLIFIER_INDEX, NO_LOW_NULLIFIER_INDEX);
     }
 
-    function setAccountNow(AccountEntry calldata entry, bytes calldata proof, uint256 lowNullifierIndex) external {
-        _verifyAccountEntry(entry, proof);
-        _regNullifiers[entry.regNullifier] = true;
-        
-        (
-            uint256 treeNumber, 
-            uint256 newRegistryRoot, 
-            uint256 newNullifierRoot
-        ) = _insert(entry.treeNumber, entry.registryLeaf, entry.updNullifier, lowNullifierIndex, true);
-        
-        uint256 registryLeafIndex = _trees[treeNumber].size - 1;
-        
-        emit RootsUpdated(
-            treeNumber, 
-            newRegistryRoot, 
-            newNullifierRoot, 
-            block.chainid, 
-            block.timestamp
-        );
-        emit AccountSet(
-            treeNumber, 
-            registryLeafIndex,
-            entry.registryLeaf, 
-            entry.treeNumber,
-            entry.updNullifier, 
-            entry.regNullifier,
-            false,
-            0
-        );
-    }
-
-    function setAccountBatch(
-        BatchInsertionEntry calldata batch,
-        bytes calldata proof
+    /// @param nonceLowNullifierIndex Predecessor in the insertion epoch; use NO_LOW_NULLIFIER_INDEX to search.
+    /// @param updateLowNullifierIndex Predecessor in the previous epoch, after inserting the nonce if epochs match.
+    /// Use NO_LOW_NULLIFIER_INDEX to search for this predecessor independently.
+    function setAccount(
+        AccountEntry calldata entry,
+        bytes calldata proof,
+        uint256 nonceLowNullifierIndex,
+        uint256 updateLowNullifierIndex
     ) external {
-        uint256 batchSize = batch.entries.length;
-        require(batchSize > 0, "Batch size must be greater than 0");
-        IVerifier batchVerifier = _batchInsertionVerifiers[batchSize];
-        require(address(batchVerifier) != address(0), "Batch insertion verifier not set");
+        _setAccount(entry, proof, nonceLowNullifierIndex, updateLowNullifierIndex);
+    }
 
-        // Verify proof of both registry and nullifier tree batch insertion correctness
-        (
-            bytes32[] memory inputs, 
-            uint256[] memory registryLeaves
-        ) = _toBatchInsertionProofInputs(batch);
-        
-        require(batchVerifier.verify(proof, inputs), "Invalid proof");
-        
-        // Insert into trees
-        (
-            uint256 treeNumber,
-            BatchInsertionResult memory result
-        ) = _insertBatch(batch, registryLeaves);
+    function _setAccount(
+        AccountEntry calldata entry,
+        bytes calldata proof,
+        uint256 nonceLowNullifierIndex,
+        uint256 updateLowNullifierIndex
+    ) internal {
+        _verifyAccountEntry(entry, proof);
 
-        for (uint256 i; i < batch.entries.length; i++) {
-            emit AccountSet(
-                treeNumber, 
-                result.startIndex + i,
-                batch.entries[i].registryLeaf, 
-                batch.entries[i].treeNumber,
-                batch.entries[i].updNullifier, 
-                batch.entries[i].regNullifier,
-                true,
-                result.startIndex
-            );
+        uint256 epoch = currentEpoch;
+        if (_trees[epoch].size == 2 ** MERKLE_DEPTH) {
+            currentEpoch = ++epoch;
+            _init(epoch);
         }
 
-        emit BatchInsertion(
-            treeNumber,
-            result.startIndex,
-            batchSize
-        );
+        _retireRoots(epoch);
+        if (entry.previousTreeEpoch != epoch) {
+            _retireRoots(entry.previousTreeEpoch);
+        }
 
-        emit RootsUpdated(
-            treeNumber, 
-            result.newRegistryRoot, 
-            result.newNullifierRoot, 
-            block.chainid, 
-            block.timestamp
+        uint256 registryIndex = _trees[epoch].size;
+        _trees[epoch].insert(entry.registryLeaf);
+        uint256 nonceIndex = _nullifierTrees[epoch].numOfLeaves;
+        _insertNullifier(epoch, entry.nonceNullifier, nonceLowNullifierIndex);
+        nonceNullifierLeaves[entry.nonceNullifier] = NonceNullifierLeaf(epoch, nonceIndex);
+
+        // Updates invalidate the previous leaf in its epoch, even after rollover.
+        uint256 updateKey = poseidon2.hash_2(entry.previousTreeEpoch, entry.updateNullifier);
+        _insertNullifier(entry.previousTreeEpoch, updateKey, updateLowNullifierIndex);
+
+        _activateRoots(epoch);
+        if (entry.previousTreeEpoch != epoch) {
+            _activateRoots(entry.previousTreeEpoch);
+        }
+        emit AccountSet(
+            epoch,
+            registryIndex,
+            entry.registryLeaf,
+            entry.previousTreeEpoch,
+            entry.updateNullifier,
+            entry.nonceNullifier
         );
     }
 
     function _verifyAccountEntry(AccountEntry calldata entry, bytes calldata proof) internal view {
-        bool valid = validRoots(entry.treeNumber, entry.registryRoot, entry.nullifierRoot);
-        require(valid, "Invalid registry and/or nullifier root");
-        require(!_regNullifiers[entry.regNullifier], "Nullifier hash already used");
+        require(!isNonceNullifierUsed(entry.nonceNullifier), "Nonce nullifier already used");
+        require(isValidRootsHash(entry.authRootsHash), "Invalid auth roots");
+        require(isValidRootsHash(entry.previousRootsHash), "Invalid previous roots");
+        require(isValidRootsHash(entry.nonceRootsHash), "Invalid nonce roots");
+        require(rootsEpoch[entry.authRootsHash] == entry.authTreeEpoch, "Invalid auth tree epoch");
+        require(rootsEpoch[entry.previousRootsHash] == entry.previousTreeEpoch, "Invalid previous tree epoch");
 
-        // Check timestamp used in proof is within margin of error of current block timestamp
-        require(entry.timestamp >= block.timestamp - PROOF_TIMESTAMP_MARGIN, "Proof timestamp is stale");
-        require(entry.timestamp <= block.timestamp, "Proof timestamp exceeds block timestamp");
-        
-        // Verify proof
-        bytes32[] memory inputs = new bytes32[](14);
+        // registry_set: public arguments, then RegistrySetResult in declaration order.
+        bytes32[] memory inputs = new bytes32[](11);
         inputs[0] = bytes32(block.chainid);
-        _formatPublicInputs(inputs, 0, entry);
-        inputs[12] = eip712DomainHi;
-        inputs[13] = eip712DomainLo;
-        
+        inputs[1] = bytes32(entry.authTreeEpoch);
+        inputs[2] = bytes32(entry.previousTreeEpoch);
+        inputs[3] = bytes32(entry.authRootsHash);
+        inputs[4] = bytes32(entry.previousRootsHash);
+        inputs[5] = bytes32(entry.nonceRootsHash);
+        inputs[6] = bytes32(entry.registryLeaf);
+        inputs[7] = bytes32(entry.nonceNullifier);
+        inputs[8] = bytes32(entry.updateNullifier);
+        inputs[9] = eip712DomainHi;
+        inputs[10] = eip712DomainLo;
         require(verifier.verify(proof, inputs), "Invalid proof");
     }
 
-    function _formatPublicInputs(bytes32[] memory inputs, uint256 batchIndex, AccountEntry calldata entry) internal view {
-        // Check role is valid
-        bytes32 role = bytes32(uint256(entry.role));
-        require(role == ACL_REGISTRY_ADMIN_ROLE || role == ACL_REGISTRY_PERMIT_ROLE, "Invalid role");
-
-        // Add to input array
-        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 1] = bytes32(entry.timestamp);
-        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 2] = bytes32(uint256(role == ACL_REGISTRY_PERMIT_ROLE ? 1 : 0));
-        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 3] = bytes32(_currentTreeNumber);
-        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 3] = bytes32(entry.treeNumber);
-        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 4] = bytes32(entry.registryRoot);
-        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 5] = bytes32(entry.nullifierRoot);
-        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 6] = bytes32(entry.registryRoot);
-        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 7] = bytes32(entry.nullifierRoot);
-        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 8] = role;
-        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 9] = bytes32(entry.registryLeaf);
-        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 10] = bytes32(entry.updNullifier);
-        inputs[_INNER_PUBLIC_INPUTS * batchIndex + 11] = bytes32(entry.regNullifier);
+    function isNonceNullifierUsed(uint256 nonceNullifier) public view returns (bool) {
+        NonceNullifierLeaf memory leaf = nonceNullifierLeaves[nonceNullifier];
+        return leaf.epoch != 0 || leaf.leafIndex != 0;
     }
 
-    function _toBatchInsertionProofInputs(
-        BatchInsertionEntry calldata batch
-    ) internal view returns (bytes32[] memory inputs, uint256[] memory registryLeaves) {
-        uint256 batchSize = batch.entries.length;
-        registryLeaves = new uint256[](batchSize);
-        require(
-            batchSize == batch.newNullifierNodes.length
-            && batchSize == batch.lowNullifierIndices.length,
-            "Mismatch lengths in nullifier arrays"
-        );
-        uint256 inputLength = 3 + _INNER_PUBLIC_INPUTS * batchSize;
-        inputs = new bytes32[](3 + _INNER_PUBLIC_INPUTS * batchSize);
-        inputs[0] = bytes32(block.chainid);
-        for (uint256 i; i < batchSize; i++) {
-            // Assert all tree numbers are the same
-            // Easier to format array to batch insert into single nullifier tree
-            require(batch.entries[i].treeNumber == batch.entries[0].treeNumber, "Batch cannot have different tree numbers");
-            require(
-                validRoots(batch.entries[i].treeNumber, batch.entries[i].registryRoot, batch.entries[i].nullifierRoot),
-                "Invalid roots"
-            );
-            require(
-                _isValidNullifierRootNative(batch.entries[i].treeNumber, batch.entries[i].nullifierRoot), 
-                "Invalid or stale nullifier root"
-            );
-            _formatPublicInputs(inputs, i, batch.entries[i]);
-
-            registryLeaves[i] = batch.entries[i].registryLeaf;
-            require(batch.entries[i].updNullifier == batch.newNullifierNodes[i].key, "Mismatch registration nullifier node");
-        }
-        inputs[inputLength - 2] = eip712DomainHi;
-        inputs[inputLength - 1] = eip712DomainLo;
+    function isValidRootsHash(uint256 rootsHash) public view returns (bool) {
+        uint256 validUntil = _retiredRoots[rootsHash];
+        return _activeRoots[rootsHash] || (validUntil != 0 && validUntil >= block.timestamp);
     }
 
-    struct BatchInsertionResult {
-        uint256 startIndex; 
-        uint256 newRegistryRoot;
-        uint256 newNullifierRoot; 
-        uint256[] updatedNullifierLeaves; 
-        uint256[] newNullifierLeaves;
+    function roots(uint256 epoch) public view returns (uint256 registryRoot, uint256 nullifierRoot) {
+        return (_trees[epoch].root(), _nullifierTrees[epoch].root);
     }
 
-    function _insertBatch(
-        BatchInsertionEntry calldata batch,
-        uint256[] memory newRegistryLeaves
-    ) internal returns (
-        uint256 treeNumber,
-        BatchInsertionResult memory result
-    ) {
-        treeNumber = _currentTreeNumber;
-        uint256 nullifierTreeNumber = batch.entries[0].treeNumber;
-        result.startIndex = _trees[treeNumber].size;
-        uint256 oldRoot = _trees[treeNumber].root();
-        uint256 oldNullifierRoot = _nullifierTrees[treeNumber].root;
-        result.newRegistryRoot = _trees[treeNumber].insertMany(newRegistryLeaves);
-        (result.newNullifierRoot, result.updatedNullifierLeaves, result.newNullifierLeaves) = _nullifierTrees[nullifierTreeNumber].insertBatch(
-            batch.lowNullifierIndices,
-            batch.newNullifierNodes
-        );
-        _pastRegistryRoots[treeNumber][oldRoot] = block.timestamp;
-        _pastNullifierRoots[nullifierTreeNumber][oldNullifierRoot] = block.timestamp;
-        if (_isRegistryTreeFull()) {
-            _createTree();    
-        }
+    function currentTrees() public view returns (uint256 epoch, uint256 registryRoot, uint256 nullifierRoot) {
+        (registryRoot, nullifierRoot) = roots(currentEpoch);
+        return (currentEpoch, registryRoot, nullifierRoot);
     }
 
-    function _insert(
-        uint256 nullifierTreeNumber,
-        uint256 registryLeaf,
-        uint256 nullifier,
-        uint256 lowNullifierIndex,
-        bool hasLowNullifier
-    ) internal returns (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) {
-        treeNumber = _currentTreeNumber;
-        uint256 oldRoot = _trees[treeNumber].root();
-        uint256 oldNullifierRoot = _nullifierTrees[nullifierTreeNumber].root;
-        registryRoot = _trees[treeNumber].insert(registryLeaf);
-        nullifierRoot = hasLowNullifier ?
-            _nullifierTrees[nullifierTreeNumber].insertAt(lowNullifierIndex, nullifier, nullifier)
-            : _nullifierTrees[nullifierTreeNumber].insert(nullifier, nullifier);
-        _pastRegistryRoots[treeNumber][oldRoot] = block.timestamp;
-        _pastNullifierRoots[treeNumber][oldNullifierRoot] = block.timestamp;
-        if (_isRegistryTreeFull()) {
-            _createTree();
-        }
+    function validRoots(uint256 epoch, uint256 registryRoot, uint256 nullifierRoot) public view returns (bool) {
+        uint256 rootsHash = poseidon2.hash_2(registryRoot, nullifierRoot);
+        return isValidRootsHash(rootsHash) && rootsEpoch[rootsHash] == epoch;
     }
 
-    function roots(uint256 treeNumber) public view returns (uint256 registryRoot, uint256 nullifierRoot) {
-        return (_trees[treeNumber].root(), _nullifierTrees[treeNumber].root);
-    }
-
-    function currentTrees() public view returns (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) {
-        return (_currentTreeNumber, _trees[_currentTreeNumber].root(), _nullifierTrees[_currentTreeNumber].root);
-    }
-
-    function validRoots(uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) public view returns (bool) {
-        return _isValidRegistryRootNative(treeNumber, registryRoot) && _isValidNullifierRootNative(treeNumber, nullifierRoot);
-    }
-
-    function validRoots(
-        uint256 treeNumber, 
-        uint256 registryRoot, 
-        uint256 nullifierRoot, 
-        uint256 sourceChainId, 
-        bytes calldata sourceChainProof
-    ) public view returns (bool valid, string memory reason) {
-        return _validateRegistryAndNullifierRootsCrossChain(treeNumber, registryRoot, nullifierRoot, sourceChainId, sourceChainProof);
-    }
-
-    function isregNullifierUsed(uint256 regNullifier) external view returns (bool) {
-        return _regNullifiers[regNullifier];
-    }
-
-    function getNullifierTree(
-        uint256 treeNumber
-    ) external view returns (
-        uint256 root,
-        uint256 depth,
-        Node[] memory nodes,
-        uint256[] memory leaves,
-        uint256 numOfLeaves
-    ) {
-        IndexedMerkleTree storage tree = _nullifierTrees[treeNumber];
+    function getNullifierTree(uint256 epoch)
+        external
+        view
+        returns (uint256 root, uint256 depth, Node[] memory nodes, uint256[] memory leaves, uint256 numOfLeaves)
+    {
+        IndexedMerkleTree storage tree = _nullifierTrees[epoch];
         nodes = new Node[](tree.numOfLeaves);
         leaves = new uint256[](tree.numOfLeaves);
         for (uint256 i; i < tree.numOfLeaves; i++) {
@@ -407,325 +169,37 @@ contract AccountRegistry is EIP712 {
         return (tree.root, tree.depth, nodes, leaves, tree.numOfLeaves);
     }
 
-    function getRegistryTree(
-        uint256 treeNumber
-    ) external view returns (
-        uint256 root,
-        uint256 depth,
-        uint256 numOfLeaves
-    ) {
-        return (_trees[treeNumber].root(), _trees[treeNumber].depth, _trees[treeNumber].size);
-    }
-    // TODO: Update these to work with nullifier tree setup
-    ///////////////////////
-
-    // function verifyInRegistry(
-    //     RegistrySignals calldata signals,
-    //     bytes32 messageHash,
-    //     bytes32 regNullifier,
-    //     bytes calldata proof
-    // ) external view returns (bool) {
-    //     (bool validRoot,) = _isValidRoot(signals.treeNumber, signals.root, signals.sourceChainId, signals.proof);
-    //     if (validRoot) {
-    //         return
-    //             _verifySignatureProof(
-    //                 signals.root,
-    //                 messageHash,
-    //                 regNullifier,
-    //                 proof
-    //             );
-    //     } else {
-    //         return false;
-    //     }
-    // }
-
-    // function verifyInRegistryWithRole(
-    //     RegistrySignals calldata signals,
-    //     bytes32 messageHash,
-    //     uint256 signerRole,
-    //     bytes32 regNullifier,
-    //     bytes calldata proof
-    // ) external view returns (bool) {
-    //     (bool validRoot,) = _isValidRoot(signals.treeNumber, signals.root, signals.sourceChainId, signals.proof);
-    //     if (validRoot) {
-    //         return
-    //             _verifySignatureProofWithRole(
-    //                 signals.root,
-    //                 messageHash,
-    //                 signerRole,
-    //                 regNullifier,
-    //                 proof
-    //             );
-    //     } else {
-    //         return false;
-    //     }
-    // }
-
-    // function verifyInRegistryWithAddressAndRole(
-    //     RegistrySignals calldata signals,
-    //     bytes32 messageHash,
-    //     address account,
-    //     uint256 signerRole,
-    //     bytes32 regNullifier,
-    //     bytes calldata proof
-    // ) external view returns (bool) {
-    //     (bool validRoot,) = _isValidRoot(signals.treeNumber, signals.root, signals.sourceChainId, signals.proof);
-    //     if (validRoot) {
-    //         return
-    //             _verifySignatureProofWithAddressAndRole(
-    //                 signals.root,
-    //                 messageHash,
-    //                 account,
-    //                 signerRole,
-    //                 regNullifier,
-    //                 proof
-    //             );
-    //     } else {
-    //         return false;
-    //     }
-    // }
-
-    ///////////////////////
-
-    function _init(uint256 index) private {
-        _trees[index].init(address(poseidon2));
-        _nullifierTrees[index].init(address(poseidon2), MERKLE_DEPTH * 2);
+    function getRegistryTree(uint256 epoch) external view returns (uint256 root, uint256 depth, uint256 numOfLeaves) {
+        return (_trees[epoch].root(), _trees[epoch].depth, _trees[epoch].size);
     }
 
-    function _createTree() internal {
-        unchecked {
-            ++_currentTreeNumber;
-        }
-        _init(_currentTreeNumber);
-    }
-
-    function _isRegistryTreeFull() internal view returns (bool) {
-        return _trees[_currentTreeNumber].size == 2 ** MERKLE_DEPTH;
-    }
-
-    // TODO: Update this to work with nullifier tree setup
-    function _isValidRoot(
-        uint256 treeNumber,
-        uint256 merkleRoot,
-        uint256 sourceChainId,
-        bytes calldata sourceProof
-    ) internal virtual view returns (bool valid, string memory reason) {
-        if (sourceChainId == block.chainid) {
-            return (_isValidRegistryRootNative(treeNumber, merkleRoot), "");
+    function _insertNullifier(uint256 epoch, uint256 key, uint256 lowIndex) internal {
+        IndexedMerkleTree storage tree = _nullifierTrees[epoch];
+        require(tree.numOfLeaves < 2 ** tree.depth, "Nullifier tree is full");
+        if (lowIndex == NO_LOW_NULLIFIER_INDEX) {
+            tree.insert(key, key);
         } else {
-            return _isValidRootCrossChain(treeNumber, merkleRoot, sourceChainId, sourceProof);
+            tree.insertAt(lowIndex, key, key);
         }
     }
 
-    function _isValidRegistryRootNative(
-        uint256 treeNumber,
-        uint256 merkleRoot
-    ) internal view returns (bool) {
-        return _trees[treeNumber].root() == merkleRoot || _pastRegistryRoots[treeNumber][merkleRoot] > 0;
+    function _init(uint256 epoch) internal {
+        _trees[epoch].init(address(poseidon2));
+        _nullifierTrees[epoch].init(address(poseidon2), MERKLE_DEPTH * 2);
+        _activateRoots(epoch);
     }
 
-    function _isValidNullifierRootNative(
-        uint256 treeNumber,
-        uint256 merkleRoot
-    ) internal view returns (bool) {
-        if (_nullifierTrees[treeNumber].root == merkleRoot) return true;
-        else {
-            uint256 timestamp = _pastNullifierRoots[treeNumber][merkleRoot];
-            return
-                timestamp > 0 &&
-                _isWithinRootValidityDuration(timestamp);
-        }
+    function _retireRoots(uint256 epoch) internal {
+        (uint256 registryRoot, uint256 nullifierRoot) = roots(epoch);
+        uint256 rootsHash = poseidon2.hash_2(registryRoot, nullifierRoot);
+        _activeRoots[rootsHash] = false;
+        _retiredRoots[rootsHash] = block.timestamp + ROOT_VALIDITY_DURATION;
     }
 
-    // TODO: Update this to work with nullifier tree setup
-    function _isValidRootCrossChain(
-        uint256 treeNumber,
-        uint256 merkleRoot,
-        uint256 sourceChainId,
-        bytes calldata sourceProof
-    ) internal virtual view returns (bool valid, string memory reason) {
-        (
-            uint32 chainId,
-            address emittingContract,
-            bytes memory topics,
-            bytes memory unindexedData
-        ) = ICrossL2ProverV2(crossL2Prover).validateEvent(sourceProof);
-        if (emittingContract != address(this)) {
-            return (false, "Invalid emitting contract");
-        }
-
-        // Topics array items:
-        // 0: event signature hash
-        // 1: tree number
-        // 2: root
-        bytes32[] memory topicsArray = new bytes32[](3);
-        if (topics.length < 96) {
-            return (false, "Invalid topics length"); // 3 * 32 bytes
-        }
-        assembly {
-            let topicsPtr := add(topics, 32)  // Skip length prefix
-            for { let i := 0 } lt(i, 3) { i := add(i, 1) } {
-                mstore(
-                    add(add(topicsArray, 32), mul(i, 32)),
-                    mload(add(topicsPtr, mul(i, 32)))
-                )
-            }
-        }
-
-        if (topicsArray[0] != keccak256("RegistryRoot(uint256,uint256,uint64,uint256)")) {
-            return (false, "Invalid event signature");
-        }
-        if (topicsArray[1] != bytes32(treeNumber)) {
-            return (false, "Invalid tree number");
-        }
-        if (topicsArray[2] != bytes32(merkleRoot)) {
-            return (false, "Invalid registry root");
-        }
-        
-        (
-            uint64 emittedChainId,
-            uint256 emittedTimestamp
-        ) = abi.decode(unindexedData, (uint64, uint256));
-        if (
-            emittedChainId != sourceChainId 
-            || uint64(chainId) != sourceChainId
-        ) {
-            return (false, "Invalid source chain ID");
-        }
-        if (!_isWithinRootValidityDuration(emittedTimestamp)) {
-            return (false, "Invalid timestamp");
-        }
-        return (true, "");
+    function _activateRoots(uint256 epoch) internal {
+        (uint256 registryRoot, uint256 nullifierRoot) = roots(epoch);
+        uint256 rootsHash = poseidon2.hash_2(registryRoot, nullifierRoot);
+        _activeRoots[rootsHash] = true;
+        rootsEpoch[rootsHash] = epoch;
     }
-
-    function _validateRegistryAndNullifierRootsCrossChain(
-        uint256 treeNumber,
-        uint256 registryRoot,
-        uint256 nullifierRoot,
-        uint256 sourceChainId,
-        bytes calldata sourceProof
-    ) internal virtual view returns (bool valid, string memory reason) {
-        (
-            uint32 chainId,
-            address emittingContract,
-            bytes memory topics,
-            bytes memory unindexedData
-        ) = ICrossL2ProverV2(crossL2Prover).validateEvent(sourceProof);
-        if (emittingContract != address(this)) {
-            return (false, "Invalid emitting contract");
-        }
-
-        // Topics array items:
-        // 0: event signature hash
-        // 1: tree number
-        // 2: root
-        //event RootsUpdated(uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot, uint256 chainId, uint256 timestamp);
-        bytes32[] memory topicsArray = new bytes32[](4);
-        if (topics.length < 96) {
-            return (false, "Invalid topics length"); // 3 * 32 bytes
-        }
-        assembly {
-            let topicsPtr := add(topics, 32)  // Skip length prefix
-            for { let i := 0 } lt(i, 4) { i := add(i, 1) } {
-                mstore(
-                    add(add(topicsArray, 32), mul(i, 32)),
-                    mload(add(topicsPtr, mul(i, 32)))
-                )
-            }
-        }
-
-        if (topicsArray[0] != keccak256("RootsUpdated(uint256,uint256,uint256,uint256,uint256)")) {
-            return (false, "Invalid event signature");
-        }
-        if (topicsArray[1] != bytes32(treeNumber)) {
-            return (false, "Invalid tree number");
-        }
-        if (topicsArray[2] != bytes32(registryRoot)) {
-            return (false, "Invalid registry root");
-        }
-        if (topicsArray[3] != bytes32(nullifierRoot)) {
-            return (false, "Invalid nullifier root");
-        }
-        
-        (
-            uint256 emittedChainId,
-            uint256 emittedTimestamp
-        ) = abi.decode(unindexedData, (uint256, uint256));
-        if (
-            emittedChainId != sourceChainId 
-            || chainId != sourceChainId
-        ) {
-            return (false, "Invalid source chain ID");
-        }
-        if (!_isWithinRootValidityDuration(emittedTimestamp)) {
-            return (false, "Invalid timestamp");
-        }
-        return (true, "");
-    }
-
-    function _isWithinRootValidityDuration(uint256 timestamp) internal view returns (bool) {
-        return block.timestamp - timestamp < ROOT_VALIDITY_DURATION;
-    }
-
-    // TODO: Update these to work with nullifier tree and new proof setup
-    ///////////////////////
-
-    // function _verifySignatureProof(
-    //     uint256 registryRoot,
-    //     bytes32 messageHash,
-    //     bytes32 regNullifier,
-    //     bytes calldata proof
-    // ) internal virtual view returns (bool) {
-    //     bytes32[] memory publicInputs = new bytes32[](3);
-    //     publicInputs[0] = bytes32(registryRoot);
-    //     publicInputs[1] = messageHash;
-    //     publicInputs[2] = regNullifier;
-    //     return
-    //         RegistryHonkVerifierLib.verify(
-    //             proof,
-    //             publicInputs
-    //         );
-    // }
-
-    // function _verifySignatureProofWithRole(
-    //     uint256 registryRoot,
-    //     bytes32 messageHash,
-    //     uint256 signerRole,
-    //     bytes32 regNullifier,
-    //     bytes calldata proof
-    // ) internal virtual view returns (bool) {
-    //     bytes32[] memory publicInputs = new bytes32[](4);
-    //     publicInputs[0] = bytes32(registryRoot);
-    //     publicInputs[1] = messageHash;
-    //     publicInputs[2] = bytes32(signerRole);
-    //     publicInputs[3] = regNullifier;
-    //     return
-    //         RegistryWithRoleHonkVerifierLib.verify(
-    //             proof,
-    //             publicInputs
-    //         );
-    // }
-
-    // function _verifySignatureProofWithAddressAndRole(
-    //     uint256 registryRoot,
-    //     bytes32 messageHash,
-    //     address account,
-    //     uint256 signerRole,
-    //     bytes32 regNullifier,
-    //     bytes calldata proof
-    // ) internal virtual view returns (bool) {
-    //     bytes32[] memory publicInputs = new bytes32[](5);
-    //     publicInputs[0] = bytes32(registryRoot);
-    //     publicInputs[1] = messageHash;
-    //     publicInputs[2] = bytes32(uint256(uint160(account)));
-    //     publicInputs[3] = bytes32(signerRole);
-    //     publicInputs[4] = regNullifier;
-    //     return
-    //         RegistryWithAddressRoleHonkVerifierLib.verify(
-    //             proof,
-    //             publicInputs
-    //         );
-    // }
-
-    ///////////////////////
 }

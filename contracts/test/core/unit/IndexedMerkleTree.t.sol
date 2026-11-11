@@ -4,7 +4,7 @@ pragma solidity ^0.8.0;
 import {Test, console} from "forge-std/Test.sol";
 import {IndexedMerkleTree, IndexedMerkleTreeLib} from "../../../src/utils/libraries/IndexedMerkleTree.sol";
 import {Poseidon2HashLib} from "../../../src/utils/libraries/Poseidon2HashLib.sol";
-import {HuffDeployer} from "foundry-huff/HuffDeployer.sol";
+import {Poseidon2Yul_BN254} from "poseidon2-evm/bn254/yul/Poseidon2Yul.sol";
 
 contract IndexedMerkleTreeTest is Test {
     using IndexedMerkleTreeLib for IndexedMerkleTree;
@@ -16,7 +16,11 @@ contract IndexedMerkleTreeTest is Test {
     uint256 internal constant DEPTH = 32;
 
     function setUp() public {
-        poseidon2 = HuffDeployer.deploy("../lib/poseidon2-evm/src/bn254/huff/Poseidon2");
+        poseidon2 = address(new Poseidon2Yul_BN254());
+    }
+
+    function insert(uint256 key, uint256 value) external {
+        tree.insert(key, value);
     }
 
     function test_init() public {
@@ -29,7 +33,7 @@ contract IndexedMerkleTreeTest is Test {
 
         tree.insert(1, 1);
         assertEq(
-            tree.root, 
+            tree.root,
             5948006955847191620113266169163947274965863955231850979523349871769094127865,
             "Invalid root after inserting 1, 1"
         );
@@ -54,5 +58,24 @@ contract IndexedMerkleTreeTest is Test {
             4007562245710124979459307676238324531117099178390077405621145064161009223005,
             "Invalid root after inserting 6, 10"
         );
+    }
+
+    function test_insertRejectsDuplicateKey() public {
+        tree.init(poseidon2, DEPTH);
+        tree.insert(1, 1);
+        tree.insert(10, 20);
+        tree.insert(20, 30);
+        uint256 root = tree.root;
+        vm.expectRevert("IndexedMerkleTree: new node next key must be greater than previous node next key or be 0");
+        this.insert(10, 100);
+        assertEq(tree.root, root);
+        assertEq(tree.numOfLeaves, 4);
+        assertEq(tree.nodes[2].value, 20);
+    }
+
+    function test_insertRejectsSentinelKey() public {
+        tree.init(poseidon2, DEPTH);
+        vm.expectRevert("IndexedMerkleTree: new node key must be greater than previous node key");
+        this.insert(0, 1);
     }
 }
