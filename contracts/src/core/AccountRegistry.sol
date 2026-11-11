@@ -4,7 +4,11 @@ pragma solidity ^0.8.23;
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {IAccountRegistry} from "./interfaces/IAccountRegistry.sol";
 import {AccountEntry, NonceNullifierLeaf} from "./types/AccountRegistryTypes.sol";
-import {IndexedMerkleTreeLib, IndexedMerkleTree, Node} from "../utils/libraries/IndexedMerkleTree.sol";
+import {
+    IndexedMerkleTreeLib,
+    IndexedMerkleTree,
+    Node
+} from "indexed-merkle-tree/contracts/src/IndexedMerkleTreePoseidon2.sol";
 import {IVerifier} from "../verifiers/interfaces/IVerifier.sol";
 import {LeanIMT, LeanIMTData} from "../utils/libraries/lean-imt/LeanIMT.sol";
 import {IPoseidon2} from "poseidon2-evm/IPoseidon2.sol";
@@ -34,6 +38,9 @@ contract AccountRegistry is IAccountRegistry, EIP712 {
 
     // Index zero is the nullifier tree sentinel, so {0, 0} always means unused.
     mapping(uint256 nonceNullifier => NonceNullifierLeaf leaf) public nonceNullifierLeaves;
+
+    // The upstream automatic insertion does not reject duplicate update keys.
+    mapping(uint256 epoch => mapping(uint256 updateNullifier => bool used)) internal _updateNullifiers;
 
     constructor(IPoseidon2 poseidon2_, IVerifier verifier_) EIP712("AccountRegistry", "1") {
         if (address(poseidon2_) == address(0)) revert CannotBeNullAddress();
@@ -70,6 +77,7 @@ contract AccountRegistry is IAccountRegistry, EIP712 {
         uint256 updateLowNullifierIndex
     ) internal {
         _verifyAccountEntry(entry, proof);
+        _updateNullifiers[entry.previousTreeEpoch][entry.updateNullifier] = true;
 
         uint256 epoch = currentEpoch;
         if (_trees[epoch].size == 2 ** MERKLE_DEPTH) {
@@ -108,6 +116,7 @@ contract AccountRegistry is IAccountRegistry, EIP712 {
 
     function _verifyAccountEntry(AccountEntry calldata entry, bytes calldata proof) internal view {
         require(!isNonceNullifierUsed(entry.nonceNullifier), "Nonce nullifier already used");
+        require(!_updateNullifiers[entry.previousTreeEpoch][entry.updateNullifier], "Update nullifier already used");
         require(isValidRootsHash(entry.authRootsHash), "Invalid auth roots");
         require(isValidRootsHash(entry.previousRootsHash), "Invalid previous roots");
         require(isValidRootsHash(entry.nonceRootsHash), "Invalid nonce roots");

@@ -4,9 +4,6 @@
 [submodule "contracts/lib/openzeppelin-contracts"]
 	path = contracts/lib/openzeppelin-contracts
 	url = https://github.com/OpenZeppelin/openzeppelin-contracts
-[submodule "contracts/lib/zk-kit.solidity"]
-	path = contracts/lib/zk-kit.solidity
-	url = https://github.com/zk-kit/zk-kit.solidity
 [submodule "contracts/lib/poseidon-solidity"]
 	path = contracts/lib/poseidon-solidity
 	url = https://github.com/chancehudson/poseidon-solidity
@@ -26,3 +23,6 @@
 [submodule "contracts/lib/poseidon2-evm"]
 	path = contracts/lib/poseidon2-evm
 	url = https://github.com/geovgy/poseidon2-evm
+[submodule "contracts/lib/indexed-merkle-tree"]
+	path = contracts/lib/indexed-merkle-tree
+	url = https://github.com/geovgy/indexed-merkle-tree

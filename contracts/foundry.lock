@@ -23,6 +23,12 @@
   "lib/foundry-huff": {
     "rev": "7d1ce15ccf92bd68458c7e28e0ae847b64b4fc74"
   },
+  "lib/indexed-merkle-tree": {
+    "tag": {
+      "name": "v0.1.0",
+      "rev": "c1bb911fcf38bf40f42fb8ef2639954831da3f31"
+    }
+  },
   "lib/openzeppelin-contracts": {
     "tag": {
       "name": "v5.5.0",
@@ -46,8 +52,5 @@
   },
   "lib/safe-singleton-deployer-sol": {
     "rev": "cf2b89c33fed536c4dd6fef2fb84f39053068868"
-  },
-  "lib/zk-kit.solidity": {
-    "rev": "a171c845ec7fdc50cdd1fe96c14c27d707cdfbed"
   }
 }

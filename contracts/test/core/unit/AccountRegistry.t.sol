@@ -5,7 +5,11 @@ import {Test} from "forge-std/Test.sol";
 import {AccountRegistry} from "../../../src/core/AccountRegistry.sol";
 import {IAccountRegistry} from "../../../src/core/interfaces/IAccountRegistry.sol";
 import {AccountEntry} from "../../../src/core/types/AccountRegistryTypes.sol";
-import {IndexedMerkleTree, IndexedMerkleTreeLib, Node} from "../../../src/utils/libraries/IndexedMerkleTree.sol";
+import {
+    IndexedMerkleTree,
+    IndexedMerkleTreeLib,
+    Node
+} from "indexed-merkle-tree/contracts/src/IndexedMerkleTreePoseidon2.sol";
 import {IVerifier} from "../../../src/verifiers/interfaces/IVerifier.sol";
 import {MockVerifier} from "../../utils/mocks/MockVerifier.sol";
 import {Poseidon2Yul_BN254} from "poseidon2-evm/bn254/yul/Poseidon2Yul.sol";
@@ -182,14 +186,14 @@ contract AccountRegistryTest is Test {
         uint256 rootsHash = _rootsHash(0);
         entry.registryLeaf = 2;
         entry.nonceNullifier++;
-        vm.expectRevert("IndexedMerkleTree: new node next key must be greater than previous node next key or be 0");
+        vm.expectRevert("Update nullifier already used");
         registry.setAccount(entry, "");
         assertEq(_rootsHash(0), rootsHash);
         assertFalse(registry.isNonceNullifierUsed(entry.nonceNullifier));
 
         uint256 updateKey = poseidon2.hash_2(0, entry.updateNullifier);
         uint256 updateLowIndex = updateKey > entry.nonceNullifier ? 3 : 0;
-        vm.expectRevert("IndexedMerkleTree: new node next key must be greater than previous node next key or be 0");
+        vm.expectRevert("Update nullifier already used");
         registry.setAccount(entry, "", 1, updateLowIndex);
         assertEq(_rootsHash(0), rootsHash);
         assertFalse(registry.isNonceNullifierUsed(entry.nonceNullifier));
