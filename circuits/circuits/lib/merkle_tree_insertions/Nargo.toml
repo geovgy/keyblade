@@ -1,6 +1,0 @@
-[package]
-name = "merkle_tree_insertions"
-type = "lib"
-authors = [""]
-
-[dependencies]

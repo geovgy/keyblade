@@ -1,8 +1,0 @@
-[package]
-name = "bulk_leaf_insertion"
-type = "bin"
-authors = [""]
-
-[dependencies]
-shared = { path = "../../lib/shared" }
-merkle = { path = "../../lib/merkle_tree_insertions" }

@@ -1,9 +1,0 @@
-[package]
-name = "registry_batch_insert"
-type = "bin"
-authors = [""]
-
-[dependencies]
-shared = { path = "../../lib/shared" }
-imt = { tag = "v0.1.0", git = "https://github.com/geovgy/indexed-merkle-tree" }
-merkle = { path = "../../lib/merkle_tree_insertions" }

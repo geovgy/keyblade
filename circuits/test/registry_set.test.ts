@@ -1,194 +1,145 @@
 /// <reference types="bun" />
 import { describe, test, expect } from "bun:test";
-import { type CompiledCircuit } from "@noir-lang/noir_js";
-import registry_set_circuit from "../circuits/main/registry_set/target/registry_set.json"
-import { AccountKeystore, computeStealthAddress, getAccountConfigMessage, getRegistryNullifier, Registry } from "../src";
-import { hexToBigInt, pad, toBytes } from "viem";
-import { formatEcdsaSignature, SignerFromPrivateKey, SignerScheme } from "../src/signer";
-import { Prover } from "../src/prover-og";
+import { Noir, type CompiledCircuit } from "@noir-lang/noir_js";
+import compiledCircuit from "../circuits/main/registry_set/target/registry_set.json";
 import { poseidon2Hash } from "@zkpassport/poseidon2";
 import { IndexedMerkleTree } from "indexed-merkle-tree";
+import { encodeAbiParameters, hexToBytes, keccak256, stringToHex } from "viem";
+import {
+  EPOCH, REGISTRY_DEPTH, SECRET, accountAddress, emptyInput, fieldHex,
+  formatIMTProof, makeKeystore, nullifierKey, proveAndVerify, registryLeaf,
+  signHash, updateNullifier, type Keystore,
+} from "./helpers";
 
-const eip712Domain = '0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+const circuit = compiledCircuit as CompiledCircuit;
+const domain = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const chainId = 1n;
+const typehash = keccak256(stringToHex(
+  "AccountConfig(uint256 chainId,uint256 account,uint256 keystoreLeaf,uint256 nonce,uint256 previousTreeEpoch,uint256 previousLeafIndex,bool isRegistering)",
+));
+
+function configMessage(keystore: Keystore, nonce: bigint, isRegistering: boolean, previousIndex: bigint) {
+  const structHash = keccak256(encodeAbiParameters(
+    [
+      { type: "bytes32" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" },
+      { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "bool" },
+    ],
+    [typehash, chainId, accountAddress(keystore), registryLeaf(keystore), nonce, EPOCH, previousIndex, isRegistering],
+  ));
+  return keccak256(`0x1901${domain.slice(2)}${structHash.slice(2)}`);
+}
+
+function nonceNullifier(keystore: Keystore, nonce: bigint) {
+  return poseidon2Hash([SECRET, BigInt(keystore.eth_address), nonce]);
+}
+
+async function registrationInputs(nonce = 0n) {
+  const keystore = makeKeystore();
+  const nullifiers = new IndexedMerkleTree(poseidon2Hash);
+  const previousNonce = nonceNullifier(keystore, 0n);
+  nullifiers.insert(previousNonce, previousNonce);
+  // The owner occupies the first leaf of a compact registry tree.
+  const owner = {
+    keystore,
+    leaf_index: "0",
+    registry_siblings: Array(REGISTRY_DEPTH).fill("0"),
+    nullifier_proof: formatIMTProof(nullifiers.generateExclusionProof(nullifierKey(0n))!),
+  };
+  return {
+    chain_id: chainId.toString(),
+    auth_tree_epoch: EPOCH.toString(),
+    previous_tree_epoch: EPOCH.toString(),
+    auth_registry_root: registryLeaf(keystore).toString(),
+    auth_nullifier_root: nullifiers.root.toString(),
+    previous_registry_root: "0",
+    previous_nullifier_root: "0",
+    nonce_registry_root: "123",
+    nonce_nullifier_root: nullifiers.root.toString(),
+    eip712_domain: [...hexToBytes(domain)],
+    is_registering: true,
+    new_keystore: keystore,
+    nullifying_secret: SECRET.toString(),
+    nonce: nonce.toString(),
+    owner,
+    previous: emptyInput(circuit, "previous"),
+    previous_nonce_proof: formatIMTProof(nullifiers.generateProof(previousNonce)),
+    signature: await signHash(configMessage(keystore, nonce, true, 0n)),
+    auth_proof: emptyInput(circuit, "auth_proof"),
+  };
+}
+
+async function updateInputs() {
+  const inputs = await registrationInputs(1n);
+  const target = makeKeystore();
+  target.signer.address = "456";
+  target.signer.is_owner = false;
+  const ownerLeaf = registryLeaf(inputs.owner.keystore);
+  const targetLeaf = registryLeaf(target);
+  const nullifiers = new IndexedMerkleTree(poseidon2Hash);
+  const previousNonce = nonceNullifier(target, 0n);
+  nullifiers.insert(previousNonce, previousNonce);
+  const root = poseidon2Hash([ownerLeaf, targetLeaf]).toString();
+  return {
+    ...inputs,
+    is_registering: false,
+    auth_registry_root: root,
+    previous_registry_root: root,
+    previous_nullifier_root: nullifiers.root.toString(),
+    owner: {
+      ...inputs.owner,
+      registry_siblings: [targetLeaf.toString(), ...Array(REGISTRY_DEPTH - 1).fill("0")],
+    },
+    previous: {
+      keystore: target,
+      leaf_index: "1",
+      registry_siblings: [ownerLeaf.toString(), ...Array(REGISTRY_DEPTH - 1).fill("0")],
+      nullifier_proof: formatIMTProof(nullifiers.generateExclusionProof(nullifierKey(1n))!),
+    },
+    signature: await signHash(configMessage(inputs.new_keystore, 1n, false, 1n)),
+  };
+}
+
+function expectedPublicInputs(inputs: Awaited<ReturnType<typeof registrationInputs>>, update: bigint) {
+  return [
+    chainId, EPOCH, EPOCH,
+    poseidon2Hash([BigInt(inputs.auth_registry_root), BigInt(inputs.auth_nullifier_root)]),
+    poseidon2Hash([BigInt(inputs.previous_registry_root), BigInt(inputs.previous_nullifier_root)]),
+    poseidon2Hash([BigInt(inputs.nonce_registry_root), BigInt(inputs.nonce_nullifier_root)]),
+    registryLeaf(inputs.new_keystore),
+    nonceNullifier(inputs.new_keystore, BigInt(inputs.nonce)),
+    update,
+    BigInt(`0x${domain.slice(2, 34)}`), BigInt(`0x${domain.slice(34)}`),
+  ].map(fieldHex);
+}
 
 describe("registry set circuit", () => {
-  test("generates and verifies a valid proof for registering a new keystore", async () => {
-    const privateKey = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80'
-    const signer = new SignerFromPrivateKey({
-      privateKey,
-      scheme: SignerScheme.ECDSA_SECP256K1,
-      role: pad('0x2103', { size: 32, dir: 'right' })
-    })
+  for (const nonce of [0n, 1n]) {
+    test(`generates and verifies a valid registration proof with nonce ${nonce}`, async () => {
+      const inputs = await registrationInputs(nonce);
+      const proof = await proveAndVerify(circuit, inputs);
+      const registrationNullifier = poseidon2Hash([
+        SECRET, poseidon2Hash([BigInt(inputs.new_keystore.eth_address), nonce]), 0n,
+      ]);
+      expect(proof.publicInputs).toEqual(expectedPublicInputs(inputs, registrationNullifier));
+    }, { timeout: 600_000 });
+  }
 
-    const chainId = 1n
-    const id = 1n
-    const address = computeStealthAddress(id, signer.signer.address)
-    const account = new AccountKeystore(address, 1, [signer.signer])
-    const messageHash = getAccountConfigMessage(eip712Domain, chainId, address, BigInt(account.root))
-    const signature = await signer.signMessage(messageHash)
+  test("updates a keystore and nullifies the target leaf rather than the owner leaf", async () => {
+    const inputs = await updateInputs();
+    const proof = await proveAndVerify(circuit, inputs);
+    expect(proof.publicInputs).toEqual(expectedPublicInputs(inputs, updateNullifier(1n)));
+    expect(proof.publicInputs[8]).not.toBe(fieldHex(updateNullifier(0n)));
+  }, { timeout: 600_000 });
 
-    const timestamp = Math.floor(Date.now() / 1000)
+  test("rejects changes to a signed keystore", async () => {
+    const inputs = await registrationInputs();
+    inputs.new_keystore.signer.address = "456";
+    await expect(new Noir(circuit).execute(inputs)).rejects.toThrow();
+  });
 
-    const inputs = {
-      eip712_domain: [...toBytes(eip712Domain)],
-      is_registering: true,
-      enforce_permission: false,
-      timestamp: timestamp,
-      chain_id: chainId.toString(),
-      new_tree_number: 0,
-      old_tree_number: 0,
-      auth_registry_root: "0",
-      auth_nullifier_root: "0",
-      old_registry_root: "0",
-      old_nullifier_root: "0",
-      address,
-      admin: {
-        _is_some: true,
-        _value: {
-          id: id.toString(),
-          origin_address: signer.signer.address,
-        },
-      },
-      new_account_root: account.root.toString(),
-      old_account_root: "0",
-      pub_key_x: [...toBytes(signer.publicKey[0]!, { size: 32 })],
-      pub_key_y: [...toBytes(signer.publicKey[1]!, { size: 32 })],
-      signature: [...formatEcdsaSignature(signature, 'bytes')].map(b => b),
-      signer_scheme: SignerScheme.ECDSA_SECP256K1,
-      signer_role: signer.signer.role,
-      signer_permission: {
-        address: "0",
-        chain_id: "0",
-        valid_until: 0,
-        keystore_root: "0",
-      },
-      auth_account_root: "0",
-      auth_account_index: "0",
-      auth_account_siblings: new Array(20).fill("0"),
-      auth_registry_index: "0",
-      auth_registry_siblings: new Array(32).fill("0"),
-      auth_nullifier_low_idx: "0",
-      auth_nullifier_low_value: "0",
-      auth_nullifier_next_idx: "0",
-      auth_nullifier_next_value: "0",
-      auth_nullifier_siblings: new Array(64).fill("0"),
-      old_registry_index: "0",
-      old_registry_siblings: new Array(32).fill("0"),
-      old_nullifier_low_idx: "0",
-      old_nullifier_low_value: "0",
-      old_nullifier_next_idx: "0",
-      old_nullifier_next_value: "0",
-      old_nullifier_siblings: new Array(64).fill("0"),
-    }
-
-    const prover = new Prover(registry_set_circuit as CompiledCircuit)
-    console.time('prove')
-    const proof = await prover.prove(inputs, { keccak: true })
-    console.timeEnd('prove')
-    expect(proof.publicInputs.length).toBeGreaterThan(0)
-
-    console.time('verify')
-    const verified = await prover.verify(proof, { keccak: true })
-    console.timeEnd('verify')
-    expect(verified).toBe(true)
-
-  }, { timeout: 30_000 })
-
-  test("generates and verifies a valid proof for updating a keystore", async () => {
-    const privateKey = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80'
-    const signer = new SignerFromPrivateKey({
-      privateKey,
-      scheme: SignerScheme.ECDSA_SECP256K1,
-      role: pad('0x2103', { size: 32, dir: 'right' })
-    })
-
-    const chainId = 1n
-    const account = new AccountKeystore(signer.signer.address, 1, [signer.signer])
-    const accountAddress = account.address
-    const registry = new Registry(0, [{ address: accountAddress, root: BigInt(account.root) }])
-    const nullifierTree = new IndexedMerkleTree(poseidon2Hash)
-
-    const tree_number = 0n
-    const address = hexToBigInt(accountAddress)
-    const accountNullifierHash = poseidon2Hash([chainId, address, BigInt(account.root)])
-    const dummy_nullifier_leaf = poseidon2Hash([tree_number, address, accountNullifierHash]);
-
-    nullifierTree.insert(dummy_nullifier_leaf, dummy_nullifier_leaf)
-    
-    const accountProof = account.getMerkleProofOf(signer.signer.toKeystoreLeaf())
-    const registryProof = registry.getMerkleProofOf({ address: accountAddress, root: BigInt(account.root) })
-    
-    const nullifierLeaf = getRegistryNullifier(accountAddress, BigInt(account.root), BigInt(registryProof.index), BigInt(registryProof.leaf))
-    const nullifierProof = nullifierTree.generateExclusionProof(nullifierLeaf)
-    
-    const newAccountRoot = BigInt(account.root) + 1n
-    const messageHash = getAccountConfigMessage(eip712Domain, chainId, signer.signer.address, newAccountRoot)
-    const signature = await signer.signMessage(messageHash)
-
-    const timestamp = Math.floor(Date.now() / 1000)
-
-    const inputs = {
-      eip712_domain: [...toBytes(eip712Domain)],
-      is_registering: false,
-      enforce_permission: false,
-      timestamp: timestamp,
-      chain_id: chainId.toString(),
-      new_tree_number: tree_number.toString(),
-      old_tree_number: tree_number.toString(),
-      auth_registry_root: registryProof.root,
-      auth_nullifier_root: nullifierProof!.root.toString(),
-      old_registry_root: registryProof.root,
-      old_nullifier_root: nullifierProof!.root.toString(),
-      address: signer.signer.address,
-      admin: {
-        _is_some: false,
-        _value: {
-          id: "0",
-          origin_address: "0",
-        },
-      },
-      new_account_root: newAccountRoot.toString(),
-      old_account_root: account.root,
-      pub_key_x: [...toBytes(signer.publicKey[0]!, { size: 32 })],
-      pub_key_y: [...toBytes(signer.publicKey[1]!, { size: 32 })],
-      signature: [...formatEcdsaSignature(signature, 'bytes')].map(b => b),
-      signer_scheme: SignerScheme.ECDSA_SECP256K1,
-      signer_role: signer.signer.role,
-      signer_permission: {
-        address: "0",
-        chain_id: "0",
-        valid_until: 0,
-        keystore_root: "0",
-      },
-      auth_account_root: accountProof.root,
-      auth_account_index: accountProof.index.toString(),
-      auth_account_siblings: accountProof.siblings.map(s => s.toString()),
-      auth_registry_index: registryProof.index.toString(),
-      auth_registry_siblings: registryProof.siblings.map(s => s.toString()),
-      auth_nullifier_low_idx: nullifierProof!.leafIdx,
-      auth_nullifier_low_value: nullifierProof!.leaf.value.toString(),
-      auth_nullifier_next_idx: nullifierProof!.leaf.nextIdx.toString(),
-      auth_nullifier_next_value: nullifierProof!.leaf.nextKey.toString(),
-      auth_nullifier_siblings: [...nullifierProof!.siblings.map(s => s.toString()), ...new Array(64 - nullifierProof!.siblings.length).fill("0")],
-      old_registry_index: registryProof.index.toString(),
-      old_registry_siblings: registryProof.siblings.map(s => s.toString()),
-      old_nullifier_low_idx: nullifierProof!.leafIdx,
-      old_nullifier_low_value: nullifierProof!.leaf.value.toString(),
-      old_nullifier_next_idx: nullifierProof!.leaf.nextIdx.toString(),
-      old_nullifier_next_value: nullifierProof!.leaf.nextKey.toString(),
-      old_nullifier_siblings: [...nullifierProof!.siblings.map(s => s.toString()), ...new Array(64 - nullifierProof!.siblings.length).fill("0")],
-    }
-
-    const prover = new Prover(registry_set_circuit as CompiledCircuit)
-    console.time('prove')
-    const proof = await prover.prove(inputs, { keccak: true })
-    console.timeEnd('prove')
-    expect(proof.publicInputs.length).toBeGreaterThan(0)
-
-    console.time('verify')
-    const verified = await prover.verify(proof, { keccak: true })
-    console.timeEnd('verify')
-    expect(verified).toBe(true)
-
-  }, { timeout: 30_000 })
-})
+  test("rejects an update without the previous nonce", async () => {
+    const inputs = await updateInputs();
+    inputs.previous_nonce_proof.leafKey = "0";
+    await expect(new Noir(circuit).execute(inputs)).rejects.toThrow("previous nonce key mismatch");
+  });
+});
