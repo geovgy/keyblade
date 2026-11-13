@@ -5,7 +5,6 @@ import {Script, console2} from "forge-std/Script.sol";
 import {SafeSingletonDeployer} from "safe-singleton-deployer-sol/src/SafeSingletonDeployer.sol";
 
 import {AccountRegistry} from "../../src/core/AccountRegistry.sol";
-import {VerifierContext, ProofType} from "../../src/core/types/UTXOVerifierRegistryTypes.sol";
 
 import {AccountV08} from "../../src/aa/accounts/AccountV08.sol";
 import {AccountFactory} from "../../src/aa/accounts/AccountFactory.sol";

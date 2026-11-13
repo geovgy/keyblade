@@ -10,8 +10,7 @@ import {IMISTStealthAccount} from "../interfaces/IMISTStealthAccount.sol";
 import {IAccountRegistry} from "../../core/interfaces/IAccountRegistry.sol";
 import {SNARK_SCALAR_FIELD} from "../../utils/Constants.sol";
 
-import {AccountRole, RegistrySignals, ACL_STEALTH_ACCOUNT_ROLE} from "../../core/types/AccountRegistryTypes.sol";
-// import {StealthAccountSignatureVerifierLib} from "../../libraries/StealthAccountSignatureHonkVerifier.sol";
+import {AccountRole, RegistrySignals} from "../../core/types/AccountRegistryTypes.sol";
 import {StealthAccountWRoleSignatureHonkVerifierLib} from "../../verifiers/libraries/StealthAccountWRoleSignatureHonkVerifierLib.sol";
 
 contract StealthAccountV08 is BaseAccount, TokenCallbackHandler, IERC1271, IMISTStealthAccount {
@@ -156,22 +155,6 @@ contract StealthAccountV08 is BaseAccount, TokenCallbackHandler, IERC1271, IMIST
             proof
         );
     }
-
-    // function _isValidProof(
-    //     uint256 msgHash,
-    //     uint256 registryRoot,
-    //     bytes memory proof
-    // ) internal view virtual returns (bool) {
-    //     bytes32[] memory publicInputs = new bytes32[](4);
-    //     publicInputs[0] = bytes32(registryRoot);
-    //     publicInputs[1] = bytes32(msgHash);
-    //     publicInputs[2] = bytes32(ownerHash());
-    //     publicInputs[3] = bytes32(ACL_STEALTH_ACCOUNT_ROLE);
-    //     return StealthAccountSignatureVerifierLib.verify(
-    //         proof,
-    //         publicInputs
-    //     );
-    // }
 
     function _isValidProof(
         uint256 msgHash,

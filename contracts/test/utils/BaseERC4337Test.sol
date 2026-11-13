@@ -3,11 +3,11 @@ pragma solidity ^0.8.23;
 
 import {UserOperation06 as UserOperation} from "account-abstraction/legacy/v06/UserOperation06.sol";
 import {IEntryPoint} from "account-abstraction/legacy/v06/IEntryPoint06.sol";
-import {BaseTest} from "./BaseTest.sol";
+import {Test} from "forge-std/Test.sol";
 import {UserOpLib} from "./libraries/UserOpLib.sol";
 import {Static} from "./libraries/Static.sol";
 
-abstract contract BaseERC4337Test is BaseTest {
+abstract contract BaseERC4337Test is Test {
     IEntryPoint internal ENTRY_POINT;
 
     function _setEntryPoint(address entryPoint_) internal {

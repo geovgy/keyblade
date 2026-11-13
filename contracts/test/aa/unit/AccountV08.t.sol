@@ -10,6 +10,7 @@ import {IAccountRegistry} from "../../../src/core/interfaces/IAccountRegistry.so
 import {AccountRegistry} from "../../../src/core/AccountRegistry.sol";
 import {AccountRole, RegistrySignals, Keystore} from "../../../src/core/types/AccountRegistryTypes.sol";
 import {BaseERC4337V08Test} from "../../utils/BaseERC4337V08Test.sol";
+import {MOCK_HONK_PROOF} from "../../utils/Constants.sol";
 import {AccountV08} from "../../../src/aa/accounts/AccountV08.sol";
 import {AccountFactory} from "../../../src/aa/accounts/AccountFactory.sol";
 import {AccountRegistry} from "../../../src/core/AccountRegistry.sol";
@@ -45,7 +46,7 @@ contract AccountV08Test is BaseERC4337V08Test {
         ));
         account = AccountV08(payable(factory.createAccount(
             address(implementation),
-            // ACCOUNT_ROOT,
+
             owner,
             initialChainId,
             1

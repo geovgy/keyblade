@@ -9,6 +9,7 @@ import {PackedUserOperation} from "account-abstraction/core/UserOperationLib.sol
 import {AccountRegistry} from "../../../src/core/AccountRegistry.sol";
 import {AccountRole, RegistrySignals, Keystore} from "../../../src/core/types/AccountRegistryTypes.sol";
 import {BaseERC4337V08Test} from "../../utils/BaseERC4337V08Test.sol";
+import {MOCK_HONK_PROOF} from "../../utils/Constants.sol";
 import {StealthAccountV08} from "../../../src/aa/accounts/StealthAccountV08.sol";
 import {StealthAccountFactory} from "../../../src/aa/accounts/StealthAccountFactory.sol";
 import {MockStealthAccountV08} from "../../utils/mocks/MockStealthAccountV08.sol";
@@ -46,7 +47,7 @@ contract StealthAccountV08Test is BaseERC4337V08Test {
         )));
 
         // Register account in registry
-        // _registerAccount(address(account), ACCOUNT_ROOT);
+
 
         // Etch entrypoint
         _etchEntryPoint();
