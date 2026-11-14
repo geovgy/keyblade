@@ -31,7 +31,7 @@ contract AccountRegistry is IAccountRegistry, EIP712 {
     mapping(uint256 epoch => LeanIMTData) internal _trees;
     mapping(uint256 epoch => IndexedMerkleTree) internal _nullifierTrees;
 
-    // Each hash commits to registry and nullifier roots from the same epoch.
+    // Each hash commits to the epoch and its registry and nullifier roots.
     mapping(uint256 rootsHash => bool active) internal _activeRoots;
     mapping(uint256 rootsHash => uint256 validUntil) internal _retiredRoots;
     mapping(uint256 rootsHash => uint256 epoch) public rootsEpoch;
@@ -97,8 +97,7 @@ contract AccountRegistry is IAccountRegistry, EIP712 {
         nonceNullifierLeaves[entry.nonceNullifier] = NonceNullifierLeaf(epoch, nonceIndex);
 
         // Updates invalidate the previous leaf in its epoch, even after rollover.
-        uint256 updateKey = poseidon2.hash_2(entry.previousTreeEpoch, entry.updateNullifier);
-        _insertNullifier(entry.previousTreeEpoch, updateKey, updateLowNullifierIndex);
+        _insertNullifier(entry.previousTreeEpoch, entry.updateNullifier, updateLowNullifierIndex);
 
         _activateRoots(epoch);
         if (entry.previousTreeEpoch != epoch) {
@@ -159,7 +158,7 @@ contract AccountRegistry is IAccountRegistry, EIP712 {
     }
 
     function validRoots(uint256 epoch, uint256 registryRoot, uint256 nullifierRoot) public view returns (bool) {
-        uint256 rootsHash = poseidon2.hash_2(registryRoot, nullifierRoot);
+        uint256 rootsHash = poseidon2.hash_3(epoch, registryRoot, nullifierRoot);
         return isValidRootsHash(rootsHash) && rootsEpoch[rootsHash] == epoch;
     }
 
@@ -200,14 +199,14 @@ contract AccountRegistry is IAccountRegistry, EIP712 {
 
     function _retireRoots(uint256 epoch) internal {
         (uint256 registryRoot, uint256 nullifierRoot) = roots(epoch);
-        uint256 rootsHash = poseidon2.hash_2(registryRoot, nullifierRoot);
+        uint256 rootsHash = poseidon2.hash_3(epoch, registryRoot, nullifierRoot);
         _activeRoots[rootsHash] = false;
         _retiredRoots[rootsHash] = block.timestamp + ROOT_VALIDITY_DURATION;
     }
 
     function _activateRoots(uint256 epoch) internal {
         (uint256 registryRoot, uint256 nullifierRoot) = roots(epoch);
-        uint256 rootsHash = poseidon2.hash_2(registryRoot, nullifierRoot);
+        uint256 rootsHash = poseidon2.hash_3(epoch, registryRoot, nullifierRoot);
         _activeRoots[rootsHash] = true;
         rootsEpoch[rootsHash] = epoch;
     }

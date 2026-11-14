@@ -1,7 +1,6 @@
 use indexed_merkle_tree::IMTProof;
 use shared::{
     get_account_address,
-    get_nullifier_leaf_key,
     hash,
     merkle::assert_merkle_leaf_membership,
     proofs::RecursiveInnerProof,
@@ -20,8 +19,8 @@ pub struct Keystore {
     pub signer: Signer,
 }
 
-// Registry leaves are append-only. A leaf is active until its epoch-scoped
-// update-nullifier key appears in the indexed nullifier tree.
+// Registry leaves are append-only. A leaf is active until its update-nullifier
+// key appears in the same epoch's indexed nullifier tree.
 pub struct KeystoreProof<let R: u32, let N: u32> {
     pub keystore: Keystore,
     pub leaf_index: Field,
@@ -49,6 +48,7 @@ impl Keystore {
             self.signer.is_owner as Field,
             self.signer.ecdsa_enabled as Field,
             self.signer.auth_proof_vk_hash,
+            self.signer.permission_hash,
         ])
     }
 
@@ -65,7 +65,7 @@ impl<let R: u32, let N: u32> KeystoreProof<R, N> {
         self,
         registry_root: Field,
         nullifier_root: Field,
-        tree_epoch: Field,
+        _tree_epoch: Field,
         nullifying_secret: NullifyingSecret,
     ) {
         self.keystore.assert_nullifying_secret(nullifying_secret);
@@ -79,10 +79,7 @@ impl<let R: u32, let N: u32> KeystoreProof<R, N> {
         self.nullifier_proof.verify_exclusion(
             hash,
             hash,
-            get_nullifier_leaf_key(
-                tree_epoch,
-                get_update_nullifier(nullifying_secret, self.leaf_index),
-            ),
+            get_update_nullifier(nullifying_secret, self.leaf_index),
         );
     }
 

@@ -3,6 +3,7 @@ pragma solidity ^0.8.23;
 
 import {Script, console2} from "forge-std/Script.sol";
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
+import {AccountAuthorization} from "../../src/core/AccountAuthorization.sol";
 import {AccountRegistry} from "../../src/core/AccountRegistry.sol";
 import {AccountV08} from "../../src/aa/accounts/AccountV08.sol";
 import {AccountFactory} from "../../src/aa/accounts/AccountFactory.sol";
@@ -18,6 +19,7 @@ contract DeployScript is Script {
         address registry;
         address registryVerifier;
         address accountSignatureVerifier;
+        address accountAuthorization;
         address accountImplementation;
         address accountFactory;
     }
@@ -30,46 +32,38 @@ contract DeployScript is Script {
         // Compute addresses
         Addresses memory addresses;
 
-        addresses.registryVerifier = SafeSingletonDeployer.computeAddress(
-            type(RegistrySetVerifier).creationCode,
-            salt
-        );
+        addresses.registryVerifier = SafeSingletonDeployer.computeAddress(type(RegistrySetVerifier).creationCode, salt);
 
-        addresses.poseidon2 = SafeSingletonDeployer.computeAddress(
-            type(Poseidon2Yul_BN254).creationCode,
-            salt
-        );
-        
+        addresses.poseidon2 = SafeSingletonDeployer.computeAddress(type(Poseidon2Yul_BN254).creationCode, salt);
+
+        addresses.accountSignatureVerifier =
+            SafeSingletonDeployer.computeAddress(type(AccountSignatureHonkVerifier).creationCode, salt);
+
         addresses.registry = SafeSingletonDeployer.computeAddress(
             type(AccountRegistry).creationCode,
             abi.encode(addresses.poseidon2, IVerifier(addresses.registryVerifier)),
             salt
         );
 
-        addresses.accountSignatureVerifier = SafeSingletonDeployer.computeAddress(
-            type(AccountSignatureHonkVerifier).creationCode,
+        addresses.accountAuthorization = SafeSingletonDeployer.computeAddress(
+            type(AccountAuthorization).creationCode,
+            abi.encode(addresses.registry, addresses.accountSignatureVerifier),
             salt
         );
 
         addresses.accountImplementation = SafeSingletonDeployer.computeAddress(
             type(AccountV08).creationCode,
-            abi.encode(entryPointV08, addresses.registry, addresses.accountSignatureVerifier),
+            abi.encode(entryPointV08, addresses.registry, addresses.accountAuthorization),
             salt
         );
 
-        addresses.accountFactory = SafeSingletonDeployer.computeAddress(
-            type(AccountFactory).creationCode,
-            salt
-        );
+        addresses.accountFactory = SafeSingletonDeployer.computeAddress(type(AccountFactory).creationCode, salt);
 
         // Deploy contracts
         console2.log("\nDeploying contracts...\n");
         address deployedAddress;
         if (addresses.poseidon2.code.length == 0) {
-            deployedAddress = SafeSingletonDeployer.broadcastDeploy(
-                type(Poseidon2Yul_BN254).creationCode,
-                salt
-            );
+            deployedAddress = SafeSingletonDeployer.broadcastDeploy(type(Poseidon2Yul_BN254).creationCode, salt);
             assert(deployedAddress == addresses.poseidon2);
             console2.log("Poseidon2:", addresses.poseidon2, "(deployed)");
         } else {
@@ -77,14 +71,20 @@ contract DeployScript is Script {
         }
 
         if (addresses.registryVerifier.code.length == 0) {
-            deployedAddress = SafeSingletonDeployer.broadcastDeploy(
-                type(RegistrySetVerifier).creationCode,
-                salt
-            );
+            deployedAddress = SafeSingletonDeployer.broadcastDeploy(type(RegistrySetVerifier).creationCode, salt);
             assert(deployedAddress == addresses.registryVerifier);
             console2.log("RegistrySetVerifier:", addresses.registryVerifier, "(deployed)");
         } else {
             console2.log("RegistrySetVerifier:", addresses.registryVerifier, "(exists)");
+        }
+
+        if (addresses.accountSignatureVerifier.code.length == 0) {
+            deployedAddress =
+                SafeSingletonDeployer.broadcastDeploy(type(AccountSignatureHonkVerifier).creationCode, salt);
+            assert(deployedAddress == addresses.accountSignatureVerifier);
+            console2.log("AccountSignatureHonkVerifier:", addresses.accountSignatureVerifier, "(deployed)");
+        } else {
+            console2.log("AccountSignatureHonkVerifier:", addresses.accountSignatureVerifier, "(exists)");
         }
 
         if (addresses.registry.code.length == 0) {
@@ -99,23 +99,24 @@ contract DeployScript is Script {
             console2.log("AccountRegistry:", addresses.registry, "(exists)");
         }
 
-        if (addresses.accountSignatureVerifier.code.length == 0) {
+        if (addresses.accountAuthorization.code.length == 0) {
             deployedAddress = SafeSingletonDeployer.broadcastDeploy(
-                type(AccountSignatureHonkVerifier).creationCode,
+                type(AccountAuthorization).creationCode,
+                abi.encode(addresses.registry, addresses.accountSignatureVerifier),
                 salt
             );
-            assert(deployedAddress == addresses.accountSignatureVerifier);
-            console2.log("AccountSignatureHonkVerifier:", addresses.accountSignatureVerifier, "(deployed)");
+            assert(deployedAddress == addresses.accountAuthorization);
+            console2.log("AccountAuthorization:", addresses.accountAuthorization, "(deployed)");
         } else {
-            console2.log("AccountSignatureHonkVerifier:", addresses.accountSignatureVerifier, "(exists)");
+            console2.log("AccountAuthorization:", addresses.accountAuthorization, "(exists)");
         }
 
         if (addresses.accountImplementation.code.length == 0) {
             deployedAddress = SafeSingletonDeployer.broadcastDeploy(
                 type(AccountV08).creationCode,
-                abi.encode(entryPointV08, addresses.registry, addresses.accountSignatureVerifier),
+                abi.encode(entryPointV08, addresses.registry, addresses.accountAuthorization),
                 salt
-            );    
+            );
             assert(deployedAddress == addresses.accountImplementation);
             console2.log("AccountV08:", addresses.accountImplementation, "(deployed)");
         } else {
@@ -123,10 +124,7 @@ contract DeployScript is Script {
         }
 
         if (addresses.accountFactory.code.length == 0) {
-            deployedAddress = SafeSingletonDeployer.broadcastDeploy(
-                type(AccountFactory).creationCode,
-                salt
-            );
+            deployedAddress = SafeSingletonDeployer.broadcastDeploy(type(AccountFactory).creationCode, salt);
             assert(deployedAddress == addresses.accountFactory);
             console2.log("AccountFactory:", addresses.accountFactory, "(deployed)");
         } else {

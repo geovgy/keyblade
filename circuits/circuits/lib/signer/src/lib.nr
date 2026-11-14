@@ -26,6 +26,7 @@ pub struct Signer {
     pub is_owner: bool,
     pub ecdsa_enabled: bool,
     pub auth_proof_vk_hash: Field,
+    pub permission_hash: Field,
 }
 
 impl Signer {
@@ -34,8 +35,9 @@ impl Signer {
         is_owner: bool,
         ecdsa_enabled: bool,
         auth_proof_vk_hash: Field,
+        permission_hash: Field,
     ) -> Self {
-        Self { address, is_owner, ecdsa_enabled, auth_proof_vk_hash }
+        Self { address, is_owner, ecdsa_enabled, auth_proof_vk_hash, permission_hash }
     }
 
     pub fn verify_auth(

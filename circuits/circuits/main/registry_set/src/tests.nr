@@ -6,7 +6,7 @@ use keystore::{
     KeystoreProof,
     utils::{get_nonce_nullifier, get_registration_update_nullifier, get_update_nullifier},
 };
-use shared::{constants::{NULLIFIER_TREE_DEPTH, REGISTRY_TREE_DEPTH}, get_nullifier_leaf_key, hash};
+use shared::{constants::{NULLIFIER_TREE_DEPTH, REGISTRY_TREE_DEPTH}, hash};
 use signer::ECRecoverSig;
 
 #[test]
@@ -30,7 +30,7 @@ fn fixture_keystore() -> Keystore {
 fn eip712_binds_the_complete_leaf_and_change_context() {
     let config = fixture_keystore();
     let expected = get_eip712_hashed_message([0; 32], 1, config, 2, 6, 3, false);
-    for i in 0..7 {
+    for i in 0..8 {
         let mut altered = config;
         if i == 0 {
             altered.eth_address += 1;
@@ -52,6 +52,9 @@ fn eip712_binds_the_complete_leaf_and_change_context() {
         }
         if i == 6 {
             altered.eth_address += 0x1000000000000000000000000000000000000000;
+        }
+        if i == 7 {
+            altered.signer.permission_hash += 1;
         }
         assert(get_eip712_hashed_message([0; 32], 1, altered, 2, 6, 3, false) != expected);
     }
@@ -75,10 +78,10 @@ fn registration_signature() -> ECRecoverSig {
             72, 166, 133, 84, 25, 156, 71, 208, 143, 251, 16, 212, 184,
         ],
         signature: [
-            161, 37, 242, 142, 51, 145, 234, 144, 135, 176, 226, 98, 254, 220, 96, 169, 157, 126,
-            201, 18, 24, 153, 56, 235, 136, 189, 65, 59, 149, 85, 122, 80, 39, 226, 154, 221, 49,
-            206, 35, 157, 117, 32, 222, 237, 88, 147, 226, 183, 91, 202, 97, 189, 76, 25, 220, 184,
-            48, 20, 239, 67, 144, 225, 68, 241,
+            106, 69, 66, 231, 40, 73, 176, 54, 220, 30, 146, 118, 21, 250, 125, 165, 7, 98, 201, 74,
+            249, 74, 64, 15, 150, 118, 81, 207, 217, 186, 72, 54, 6, 53, 27, 133, 127, 34, 56, 179,
+            1, 165, 139, 142, 254, 110, 4, 140, 167, 105, 239, 229, 149, 177, 10, 67, 11, 2, 159,
+            253, 89, 66, 187, 121,
         ],
     }
 }
@@ -86,8 +89,8 @@ fn registration_signature() -> ECRecoverSig {
 #[test]
 fn signed_eip712_bootstrap_registration() {
     let expected_message = [
-        88, 239, 252, 125, 205, 210, 83, 179, 243, 39, 52, 71, 163, 172, 164, 4, 103, 190, 103, 196,
-        141, 83, 4, 89, 199, 111, 15, 148, 205, 32, 217, 234,
+        183, 252, 189, 183, 3, 0, 10, 31, 129, 63, 186, 125, 145, 187, 79, 244, 166, 203, 169, 88,
+        152, 90, 192, 45, 45, 39, 148, 166, 54, 244, 212, 72,
     ];
     let config = fixture_keystore();
     assert(get_eip712_hashed_message([0; 32], 1, config, 0, 7, 0, true) == expected_message);
@@ -99,6 +102,7 @@ fn signed_eip712_bootstrap_registration() {
         0,
         0,
         0,
+        7,
         123,
         nonce_proof().root,
         [0; 32],
@@ -112,9 +116,9 @@ fn signed_eip712_bootstrap_registration() {
         Option::some(registration_signature()),
         Option::none(),
     );
-    assert(result.auth_roots_hash == hash([0, 0]));
-    assert(result.previous_roots_hash == hash([0, 0]));
-    assert(result.nonce_roots_hash == hash([123, nonce_proof().root]));
+    assert(result.auth_roots_hash == hash([7, 0, 0]));
+    assert(result.previous_roots_hash == hash([7, 0, 0]));
+    assert(result.nonce_roots_hash == hash([7, 123, nonce_proof().root]));
     assert(result.registry_leaf == config.get_registry_leaf());
     assert(result.nonce_nullifier == get_nonce_nullifier(42, config.eth_address, 0));
     assert(result.update_nullifier == get_registration_update_nullifier(42, config.eth_address, 0));
@@ -132,6 +136,7 @@ fn signed_registration_cannot_change_the_committed_signer() {
         0,
         0,
         0,
+        7,
         123,
         nonce_proof().root,
         [0; 32],
@@ -151,17 +156,17 @@ fn next_change_signature(is_registering: bool) -> ECRecoverSig {
     let mut signature = registration_signature();
     signature.signature = if is_registering {
         [
-            249, 89, 183, 22, 74, 167, 49, 23, 34, 206, 175, 186, 180, 131, 139, 53, 54, 119, 203,
-            138, 33, 42, 29, 148, 64, 213, 116, 62, 180, 66, 63, 4, 58, 216, 92, 87, 21, 115, 206,
-            216, 93, 21, 154, 91, 154, 81, 41, 58, 24, 54, 135, 233, 145, 210, 235, 241, 62, 131,
-            248, 175, 166, 11, 40, 242,
+            211, 154, 97, 38, 87, 40, 64, 65, 181, 173, 17, 33, 92, 138, 68, 233, 206, 1, 220, 107,
+            112, 166, 252, 83, 220, 243, 161, 119, 206, 200, 151, 215, 122, 230, 1, 42, 53, 145, 54,
+            157, 4, 65, 28, 238, 154, 76, 19, 92, 220, 149, 151, 128, 180, 35, 179, 100, 118, 52,
+            98, 143, 237, 114, 119, 214,
         ]
     } else {
         [
-            217, 42, 37, 254, 103, 203, 18, 55, 182, 122, 165, 144, 96, 224, 182, 189, 129, 134, 2,
-            108, 181, 71, 236, 74, 108, 160, 9, 56, 19, 194, 125, 55, 79, 28, 93, 183, 17, 19, 122,
-            112, 46, 17, 87, 169, 254, 145, 138, 237, 244, 5, 197, 191, 0, 231, 44, 82, 199, 117,
-            226, 228, 150, 59, 208, 64,
+            89, 173, 47, 15, 13, 104, 229, 177, 150, 247, 231, 146, 111, 141, 108, 116, 220, 85, 10,
+            15, 78, 208, 58, 175, 29, 234, 150, 55, 112, 107, 10, 105, 36, 55, 131, 40, 88, 7, 204,
+            131, 151, 182, 170, 105, 238, 251, 34, 100, 101, 207, 124, 58, 45, 114, 95, 204, 251,
+            119, 27, 67, 33, 218, 13, 252,
         ]
     };
     signature
@@ -179,7 +184,7 @@ fn nonce_proof() -> IMTProof<NULLIFIER_TREE_DEPTH> {
 fn exclusion_proof(leaf_index: Field) -> IMTProof<NULLIFIER_TREE_DEPTH> {
     let proof = nonce_proof();
     if std::field::bn254::gt(
-        get_nullifier_leaf_key(7, get_update_nullifier(42, leaf_index)),
+        get_update_nullifier(42, leaf_index),
         proof.leafKey,
     ) {
         proof
@@ -206,6 +211,7 @@ fn signed_later_registration_uses_an_existing_owner() {
         nonce_proof().root,
         0,
         0,
+        7,
         123,
         nonce_proof().root,
         [0; 32],
@@ -255,6 +261,7 @@ fn signed_update_nullifies_target_leaf_instead_of_owner_leaf() {
         nonce_proof().root,
         root,
         nonce_proof().root,
+        7,
         123,
         nonce_proof().root,
         [0; 32],
@@ -291,6 +298,7 @@ fn signed_later_registration_rejects_non_owner_authorization() {
         nonce_proof().root,
         0,
         0,
+        7,
         123,
         nonce_proof().root,
         [0; 32],

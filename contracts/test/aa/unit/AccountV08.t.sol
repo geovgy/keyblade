@@ -7,13 +7,15 @@ import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
 import {BaseAccount} from "account-abstraction/core/BaseAccount.sol";
 import {PackedUserOperation} from "account-abstraction/core/UserOperationLib.sol";
 import {IAccountRegistry} from "../../../src/core/interfaces/IAccountRegistry.sol";
+import {AccountAuthorization} from "../../../src/core/AccountAuthorization.sol";
+import {IAccountAuthorization} from "../../../src/core/interfaces/IAccountAuthorization.sol";
+import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {AccountRegistry} from "../../../src/core/AccountRegistry.sol";
-import {AccountRole, RegistrySignals, Keystore} from "../../../src/core/types/AccountRegistryTypes.sol";
+import {AuthInputs} from "../../../src/core/types/AccountRegistryTypes.sol";
 import {BaseERC4337V08Test} from "../../utils/BaseERC4337V08Test.sol";
 import {MOCK_HONK_PROOF} from "../../utils/Constants.sol";
 import {AccountV08} from "../../../src/aa/accounts/AccountV08.sol";
 import {AccountFactory} from "../../../src/aa/accounts/AccountFactory.sol";
-import {AccountRegistry} from "../../../src/core/AccountRegistry.sol";
 import {Poseidon2Yul_BN254} from "poseidon2-evm/bn254/yul/Poseidon2Yul.sol";
 import {IPoseidon2} from "poseidon2-evm/IPoseidon2.sol";
 import {MockVerifier} from "../../utils/mocks/MockVerifier.sol";
@@ -25,6 +27,8 @@ contract AccountV08Test is BaseERC4337V08Test {
     AccountV08 internal account;
     AccountRegistry internal registry;
     MockVerifier internal mockVerifier;
+    AccountAuthorization internal authorization;
+    uint256 internal rootsHash;
 
     uint64 initialChainId;
     uint256 nonce = 1;
@@ -38,11 +42,14 @@ contract AccountV08Test is BaseERC4337V08Test {
         // Create contracts
         address poseidon2 = address(new Poseidon2Yul_BN254());
         registry = new AccountRegistry(IPoseidon2(poseidon2), IVerifier(address(mockVerifier)));
+        authorization = new AccountAuthorization(IAccountRegistry(address(registry)), IVerifier(address(mockVerifier)));
+        (uint256 registryRoot, uint256 nullifierRoot) = registry.roots(0);
+        rootsHash = IPoseidon2(poseidon2).hash_3(0, registryRoot, nullifierRoot);
         factory = new AccountFactory();
         implementation = address(new AccountV08(
             address(entryPoint()),
             address(registry),
-            address(mockVerifier)
+            address(authorization)
         ));
         account = AccountV08(payable(factory.createAccount(
             address(implementation),
@@ -62,7 +69,7 @@ contract AccountV08Test is BaseERC4337V08Test {
     }
 
     function test_verifier() public view {
-        assertEq(address(account.verifier()), address(mockVerifier));
+        assertEq(address(account.verifier()), address(authorization));
     }
 
     function test_registry() public view {
@@ -74,20 +81,14 @@ contract AccountV08Test is BaseERC4337V08Test {
     function test_isValidSignature() public {
         vm.warp(1000000);
 
-        (uint256 registryRoot, uint256 nullifierRoot) = registry.roots(0);
         bytes32 message = keccak256("Hello World!");
-        uint256 treeNumber = 0;
 
         bytes memory signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.ADMIN),
+                isOwner: true,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: bytes("")
             })
         );
@@ -109,7 +110,6 @@ contract AccountV08Test is BaseERC4337V08Test {
     function test_validateUserOp_adminRole() public {
         vm.warp(1000000);
 
-        (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) = registry.currentTrees();
         
         PackedUserOperation memory userOp = _getUserOp(
             address(account),
@@ -127,13 +127,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.ADMIN),
+                isOwner: true,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: bytes("")
             })
         );
@@ -153,13 +149,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.ADMIN),
+                isOwner: true,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: bytes("")
             })
         );
@@ -179,7 +171,6 @@ contract AccountV08Test is BaseERC4337V08Test {
     function test_validateUserOp_spenderRole_unlimited() public {
         vm.warp(1000000);
 
-        (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) = registry.currentTrees();
         
         PackedUserOperation memory userOp = _getUserOp(
             address(account),
@@ -206,13 +197,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.SPENDER),
+                isOwner: false,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: permission
             })
         );
@@ -228,7 +215,6 @@ contract AccountV08Test is BaseERC4337V08Test {
     }
 
     function test_validateUserOp_spenderRole_accountRestricted() public {
-        (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) = registry.currentTrees();
         
         PackedUserOperation memory userOp = _getUserOp(
             address(account),
@@ -255,13 +241,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.SPENDER),
+                isOwner: false,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: permission
             })
         );
@@ -280,7 +262,6 @@ contract AccountV08Test is BaseERC4337V08Test {
         vm.warp(1000000);
 
         uint64 permittedChainId = uint64(block.chainid);
-        (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) = registry.currentTrees();
         
         PackedUserOperation memory userOp = _getUserOp(
             address(account),
@@ -307,13 +288,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.SPENDER),
+                isOwner: false,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: permission
             })
         );
@@ -343,7 +320,6 @@ contract AccountV08Test is BaseERC4337V08Test {
 
     function test_validateUserOp_spenderRole_startTimeRestricted() public {
         uint256 startTime = block.timestamp + 1000;
-        (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) = registry.currentTrees();
         
         PackedUserOperation memory userOp = _getUserOp(
             address(account),
@@ -370,13 +346,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.SPENDER),
+                isOwner: false,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: permission
             })
         );
@@ -388,7 +360,7 @@ contract AccountV08Test is BaseERC4337V08Test {
             missingAccountFunds
         );
 
-        assertEq(validationData, 1, "startTime is less than block.timestamp");
+        assertEq(validationData, 1, "startTime is greater than block.timestamp");
 
         vm.warp(startTime);
         vm.prank(address(entryPoint()));
@@ -398,12 +370,11 @@ contract AccountV08Test is BaseERC4337V08Test {
             missingAccountFunds
         );
 
-        assertEq(validationData, 0, "startTime is greater than block.timestamp");
+        assertEq(validationData, 0, "startTime equals block.timestamp");
     }
 
     function test_validateUserOp_spenderRole_endTimeRestricted() public {
         uint256 endTime = block.timestamp + 1000;
-        (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) = registry.currentTrees();
         
         PackedUserOperation memory userOp = _getUserOp(
             address(account),
@@ -430,13 +401,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.SPENDER),
+                isOwner: false,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: permission
             })
         );
@@ -450,6 +417,11 @@ contract AccountV08Test is BaseERC4337V08Test {
 
         assertEq(validationData, 0, "endTime is greater than block.timestamp");
 
+        vm.warp(endTime);
+        vm.prank(address(entryPoint()));
+        validationData = account.validateUserOp(userOp, userOpHash, missingAccountFunds);
+        assertEq(validationData, 0, "endTime equals block.timestamp");
+
         vm.warp(endTime + 1);
         vm.prank(address(entryPoint()));
         validationData = account.validateUserOp(
@@ -458,11 +430,10 @@ contract AccountV08Test is BaseERC4337V08Test {
             missingAccountFunds
         );
 
-        assertEq(validationData, 1, "endTime is less than or equal to block.timestamp");
+        assertEq(validationData, 1, "endTime is less than block.timestamp");
     }
 
     function test_validateUserOp_spenderRole_callDataRestricted() public {
-        (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) = registry.currentTrees();
         address recipient = vm.addr(1908568294652903456);
         address invalidRecipient = vm.addr(13756987569847652349856);
 
@@ -490,13 +461,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         bytes memory signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.SPENDER),
+                isOwner: false,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: permission
             })
         );
@@ -543,7 +510,6 @@ contract AccountV08Test is BaseERC4337V08Test {
 
         address recipient = vm.addr(1908568294652903456);
         
-        (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) = registry.currentTrees();
 
         vm.deal(address(account), 1 ether);
 
@@ -572,13 +538,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.ADMIN),
+                isOwner: true,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: bytes("")
             })
         );
@@ -602,13 +564,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.ADMIN),
+                isOwner: true,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: bytes("")
             })
         );
@@ -632,7 +590,6 @@ contract AccountV08Test is BaseERC4337V08Test {
 
         address recipient = vm.addr(1908568294652903456);
 
-        (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) = registry.currentTrees();
 
         vm.deal(address(account), 1 ether);
 
@@ -664,13 +621,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.SPENDER),
+                isOwner: false,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: permission
             })
         );
@@ -691,13 +644,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.SPENDER),
+                isOwner: false,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: permission
             })
         );
@@ -717,13 +666,11 @@ contract AccountV08Test is BaseERC4337V08Test {
         assertLe(address(account).balance, 0.5 ether);
     }
 
-    // TODO: Fix this test
     function test_execute_spenderRole_calldataRestricted() public {
         vm.warp(1000000);
 
         address recipient = vm.addr(1908568294652903456);
 
-        (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) = registry.currentTrees();
 
         vm.deal(address(account), 1 ether);
 
@@ -754,13 +701,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         bytes memory signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.SPENDER),
+                isOwner: false,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: permission
             })
         );
@@ -788,8 +731,9 @@ contract AccountV08Test is BaseERC4337V08Test {
             bytes("")
         );
         userOp.signature = signature;
+        ops[0] = userOp;
 
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(IEntryPoint.FailedOp.selector, 0, "AA24 signature error"));
         entryPoint().handleOps(ops, payable(bundler));
 
         assertEq(recipient.balance, 0.5 ether);
@@ -825,7 +769,6 @@ contract AccountV08Test is BaseERC4337V08Test {
 
         address recipient = vm.addr(1908568294652903456);
 
-        (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) = registry.currentTrees();
 
         vm.deal(address(account), 1 ether);
 
@@ -856,13 +799,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         bytes memory signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.SPENDER),
+                isOwner: false,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: permission
             })
         );
@@ -904,7 +843,6 @@ contract AccountV08Test is BaseERC4337V08Test {
         address recipient1 = vm.addr(1908568294652903456);
         address recipient2 = vm.addr(13756987569847652349856);
 
-        (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) = registry.currentTrees();
         BaseAccount.Call[] memory calls = new BaseAccount.Call[](2);
         calls[0] = BaseAccount.Call(recipient1, 0.5 ether, bytes(""));
         calls[1] = BaseAccount.Call(recipient2, 0.5 ether, bytes(""));
@@ -934,13 +872,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.ADMIN),
+                isOwner: true,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: bytes("")
             })
         );
@@ -959,13 +893,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.ADMIN),
+                isOwner: true,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: bytes("")
             })
         );
@@ -997,7 +927,6 @@ contract AccountV08Test is BaseERC4337V08Test {
         address recipient1 = vm.addr(1908568294652903456);
         address recipient2 = vm.addr(13756987569847652349856);
 
-        (uint256 treeNumber, uint256 registryRoot, uint256 nullifierRoot) = registry.currentTrees();
         BaseAccount.Call[] memory calls = new BaseAccount.Call[](2);
         calls[0] = BaseAccount.Call(recipient1, 0.5 ether, bytes(""));
         calls[1] = BaseAccount.Call(recipient2, 0.5 ether, bytes(""));
@@ -1037,13 +966,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.SPENDER),
+                isOwner: false,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: permission
             })
         );
@@ -1062,13 +987,9 @@ contract AccountV08Test is BaseERC4337V08Test {
         userOp.signature = abi.encode(
             AccountV08.HonkSignature({
                 proof: MOCK_HONK_PROOF, 
-                role: uint8(AccountRole.SPENDER),
+                isOwner: false,
                 nullifier: bytes32(0),
-                registry: RegistrySignals({
-                    root: registryRoot,
-                    nullifierRoot: nullifierRoot,
-                    treeNumber: treeNumber
-                }),
+                rootsHash: rootsHash,
                 permission: permission
             })
         );
@@ -1094,15 +1015,129 @@ contract AccountV08Test is BaseERC4337V08Test {
         assertLe(address(account).balance, 0.5 ether);
     }
 
-    function _getRole(AccountRole role, bytes memory permission) internal pure returns (bytes32) {
-        bytes29 hashedPermission = bytes29(keccak256(permission));
-        return bytes32(
-            abi.encodePacked(
-                uint8(0), 
-                uint8(0), 
-                uint8(role), 
-                hashedPermission
-            )
+    function test_factorySupportsBlindedOwners() public {
+        bytes32 blinded = bytes32(uint256(789));
+        address predicted = factory.getAddress(address(implementation), blinded, block.chainid, 2);
+        address deployed = factory.createAccount(address(implementation), blinded, block.chainid, 2);
+        assertEq(deployed, predicted);
+        assertEq(AccountV08(payable(deployed)).owner(), blinded);
+        assertEq(factory.createAccount(address(implementation), blinded, block.chainid, 2), deployed);
+    }
+
+    function test_isValidSignatureRequiresOwner() public view {
+        bytes32 hash = keccak256("message");
+        assertEq(account.isValidSignature(hash, abi.encode(_signature(false))), bytes4(0));
+    }
+
+    function test_permissionSelectorRestrictionAndShortCalldata() public {
+        AccountV08.HonkSignature memory signature = _signature(false);
+        AccountV08.SignerPermission memory permission = _permission();
+        permission.callData = abi.encodePacked(BaseAccount.execute.selector);
+        signature.permission = abi.encode(permission);
+        bytes memory execute = abi.encodeCall(BaseAccount.execute, (address(1), 1 ether, bytes("")));
+        assertEq(_validate(signature, execute), 0);
+        assertEq(_validate(signature, hex"12345678"), 1);
+        assertEq(_validate(signature, hex"1234"), 1);
+        assertEq(_validate(signature, ""), 1);
+    }
+
+    function test_nonOwnerRequiresPermissionAndRejectsShortSelector() public {
+        AccountV08.HonkSignature memory signature = _signature(false);
+        signature.permission = "";
+        assertEq(_validate(signature), 1);
+        AccountV08.SignerPermission memory permission = _permission();
+        permission.callData = hex"1234";
+        signature.permission = abi.encode(permission);
+        assertEq(_validate(signature, hex"12345678"), 1);
+    }
+
+    function test_ownerBypassesPermissionPolicy() public {
+        AccountV08.HonkSignature memory signature = _signature(true);
+        AccountV08.SignerPermission memory permission = _permission();
+        permission.account = makeAddr("other account");
+        permission.startTime = type(uint256).max;
+        signature.permission = abi.encode(permission);
+        assertEq(_validate(signature), 0);
+    }
+
+    function test_validateUserOpBindsOwnerAndFullEntryPointHash() public {
+        AccountV08.HonkSignature memory signature = _signature(false);
+        PackedUserOperation memory op = _getUserOp(address(account), 0, "", "");
+        op.signature = abi.encode(signature);
+        bytes32 hash = _getUserOpHash(op);
+        AuthInputs memory auth = AuthInputs({
+            rootsHash: signature.rootsHash,
+            account: owner,
+            nullifier: signature.nullifier,
+            isOwner: false,
+            permissionHash: bytes20(keccak256(signature.permission)),
+            messageHash: hash
+        });
+        vm.expectCall(address(authorization), abi.encodeCall(IAccountAuthorization.verifyAuth, (auth, signature.proof)));
+        vm.prank(address(entryPoint()));
+        assertEq(account.validateUserOp(op, hash, 0), 0);
+    }
+
+    function test_isValidSignatureBindsOwnerAndFullHash() public {
+        AccountV08.HonkSignature memory signature = _signature(true);
+        bytes32 hash = bytes32(type(uint256).max);
+        AuthInputs memory auth = AuthInputs({
+            rootsHash: signature.rootsHash,
+            account: owner,
+            nullifier: signature.nullifier,
+            isOwner: true,
+            permissionHash: bytes20(0),
+            messageHash: hash
+        });
+        vm.expectCall(address(authorization), abi.encodeCall(IAccountAuthorization.verifyAuth, (auth, signature.proof)));
+        assertEq(account.isValidSignature(hash, abi.encode(signature)), IERC1271.isValidSignature.selector);
+    }
+
+    function test_rejectsUnknownRoots() public {
+        AccountV08.HonkSignature memory signature = _signature(true);
+        signature.rootsHash = 123;
+        assertEq(_validate(signature), 1);
+        assertEq(account.isValidSignature(bytes32(0), abi.encode(signature)), bytes4(0));
+    }
+
+    function test_rejectsInvalidProof() public {
+        vm.mockCall(address(mockVerifier), abi.encodeWithSelector(IVerifier.verify.selector), abi.encode(false));
+        assertEq(_validate(_signature(true)), 1);
+        assertEq(account.isValidSignature(bytes32(0), abi.encode(_signature(true))), bytes4(0));
+    }
+
+    function test_authorizationFailureCannotAuthorize() public {
+        vm.mockCallRevert(
+            address(authorization), abi.encodeWithSelector(IAccountAuthorization.verifyAuth.selector), "missing entry"
         );
+        assertEq(_validate(_signature(true)), 1);
+        assertEq(account.isValidSignature(bytes32(0), abi.encode(_signature(true))), bytes4(0));
+    }
+
+    function _signature(bool isOwner) internal view returns (AccountV08.HonkSignature memory) {
+        return AccountV08.HonkSignature({
+            proof: hex"1234",
+            rootsHash: rootsHash,
+            nullifier: bytes32(uint256(456)),
+            isOwner: isOwner,
+            permission: isOwner ? bytes("") : abi.encode(_permission())
+        });
+    }
+
+    function _permission() internal view returns (AccountV08.SignerPermission memory) {
+        return
+            AccountV08.SignerPermission({account: address(account), chainId: 0, startTime: 0, endTime: 0, callData: ""});
+    }
+
+    function _validate(AccountV08.HonkSignature memory signature) internal returns (uint256) {
+        return _validate(signature, "");
+    }
+
+    function _validate(AccountV08.HonkSignature memory signature, bytes memory callData) internal returns (uint256) {
+        PackedUserOperation memory op = _getUserOp(address(account), 0, callData, "");
+        op.signature = abi.encode(signature);
+        bytes32 hash = _getUserOpHash(op);
+        vm.prank(address(entryPoint()));
+        return account.validateUserOp(op, hash, 0);
     }
 }

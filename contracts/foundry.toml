@@ -3,6 +3,7 @@ src = "src"
 out = "out"
 libs = ["lib"]
 ffi = true
+fs_permissions = [{ access = "read", path = "./test/fixtures" }]
 # Keep the generated registry verifier within the EVM contract size limit.
 optimizer = true
 

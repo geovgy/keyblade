@@ -7,25 +7,24 @@ import {PackedUserOperation} from "account-abstraction/core/UserOperationLib.sol
 import {TokenCallbackHandler} from "account-abstraction/accounts/callback/TokenCallbackHandler.sol";
 import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
 import {IMISTAccount} from "../interfaces/IMISTAccount.sol";
-import {SNARK_SCALAR_FIELD} from "../../utils/Constants.sol";
 import {IAccountRegistry} from "../../core/interfaces/IAccountRegistry.sol";
-import {AccountRole, RegistrySignals} from "../../core/types/AccountRegistryTypes.sol";
-import {IVerifier} from "../../verifiers/interfaces/IVerifier.sol";
+import {AuthInputs} from "../../core/types/AccountRegistryTypes.sol";
+import {IAccountAuthorization} from "../../core/interfaces/IAccountAuthorization.sol";
 
 contract AccountV08 is BaseAccount, TokenCallbackHandler, IERC1271, IMISTAccount {
     IEntryPoint internal immutable _entryPoint;
     IAccountRegistry internal immutable _registry; // MIST Registry address
     
-    IVerifier public immutable verifier; // Verifier address
+    IAccountAuthorization public immutable verifier; // Verifier address
 
     bytes32 public owner; // keystore address or blinded hash of account in AccountRegistry
     uint256 internal _chainId; // Source Chain ID of keystore in AccountRegistry for validation
 
     struct HonkSignature {
         bytes proof;
-        uint8 role;
+        bool isOwner;
         bytes32 nullifier;
-        RegistrySignals registry;
+        uint256 rootsHash;
         bytes permission;
     }
 
@@ -61,7 +60,7 @@ contract AccountV08 is BaseAccount, TokenCallbackHandler, IERC1271, IMISTAccount
         require(verifier_ != address(0), "AccountV08: Invalid verifier address");
         _entryPoint = IEntryPoint(entryPoint_);
         _registry = IAccountRegistry(registry_);
-        verifier = IVerifier(verifier_);
+        verifier = IAccountAuthorization(verifier_);
         emit ImplementationDeployed(address(this), registry_, verifier_);
     }
 
@@ -116,16 +115,13 @@ contract AccountV08 is BaseAccount, TokenCallbackHandler, IERC1271, IMISTAccount
             userOp.signature,
             (HonkSignature)
         );
-        if (!_isValidRole(
-            userOp, 
-            honkSignature.role, 
-            honkSignature.permission
-        )) return SIG_VALIDATION_FAILED;
-        if (!_isValidRegistryRoot(honkSignature.registry)) return SIG_VALIDATION_FAILED;
+        if (!honkSignature.isOwner && !_isValidPermission(userOp, honkSignature.permission)) {
+            return SIG_VALIDATION_FAILED;
+        }
         if (!_isValidProof(
-            honkSignature.registry, 
+            honkSignature.rootsHash,
             userOpHash, 
-            honkSignature.role, 
+            honkSignature.isOwner,
             honkSignature.nullifier,
             honkSignature.permission,
             honkSignature.proof
@@ -146,12 +142,11 @@ contract AccountV08 is BaseAccount, TokenCallbackHandler, IERC1271, IMISTAccount
             signature,
             (HonkSignature)
         );
-        if (!_isAdminRole(honkSignature.role)) return false;
-        if (!_isValidRegistryRoot(honkSignature.registry)) return false;
+        if (!honkSignature.isOwner) return false;
         return _isValidProof(
-            honkSignature.registry, 
+            honkSignature.rootsHash,
             hash, 
-            honkSignature.role, 
+            honkSignature.isOwner,
             honkSignature.nullifier, 
             honkSignature.permission,
             honkSignature.proof
@@ -159,59 +154,34 @@ contract AccountV08 is BaseAccount, TokenCallbackHandler, IERC1271, IMISTAccount
     }
 
     function _isValidProof(
-        RegistrySignals memory registrySignals,
+        uint256 rootsHash,
         bytes32 msgHash,
-        uint8 role,
+        bool isOwner,
         bytes32 nullifier,
         bytes memory permission,
         bytes memory proof
     ) internal view virtual returns (bool) {
-        bool enforcePermission = _isAdminRole(role);
-        bytes32[] memory publicInputs = new bytes32[](8);
-        publicInputs[0] = bytes32(uint256(enforcePermission ? 1 : 0));
-        publicInputs[1] = bytes32(registrySignals.root);
-        publicInputs[2] = bytes32(registrySignals.nullifierRoot);
-        publicInputs[3] = bytes32(uint256(msgHash) % SNARK_SCALAR_FIELD);
-        publicInputs[4] = owner;
-        publicInputs[5] = bytes32(nullifier);
-        publicInputs[6] = bytes32(uint256(role));
-        publicInputs[7] = bytes32(enforcePermission ? _toHashedPermission(permission) : bytes20(0));
-        return verifier.verify(proof, publicInputs);
-    }
-
-    function _isValidRegistryRoot(RegistrySignals memory registrySignals) internal view returns (bool) {
-        return _registry.validRoots(
-            registrySignals.treeNumber,
-            registrySignals.root,
-            registrySignals.nullifierRoot
-        );
-    }
-
-    function _isValidRole(
-        PackedUserOperation calldata userOp, 
-        uint8 role,
-        bytes memory permission
-    ) internal view returns (bool) {
-        if (_isAdminRole(role)) return true;
-        if (_isSpenderRole(role)) {
-            // Decode the permission and check if it is valid
-            return _isValidPermission(userOp, permission);
+        AuthInputs memory auth = AuthInputs({
+            rootsHash: rootsHash,
+            account: owner,
+            nullifier: nullifier,
+            isOwner: isOwner,
+            permissionHash: permission.length == 0 ? bytes20(0) : _toHashedPermission(permission),
+            messageHash: msgHash
+        });
+        try verifier.verifyAuth(auth, proof) returns (bool valid) {
+            return valid;
+        } catch {
+            return false;
         }
-        return false;
-    }
-
-    function _isAdminRole(uint8 role) internal pure returns (bool) {
-        return role == uint8(AccountRole.ADMIN);
-    }
-
-    function _isSpenderRole(uint8 role) internal pure returns (bool) {
-        return role == uint8(AccountRole.SPENDER);
     }
 
     function _isValidPermission(
         PackedUserOperation calldata userOp, 
         bytes memory permission
     ) internal view returns (bool) {
+        if (permission.length == 0) return false;
+        // Decode the permission and check if it is valid
         SignerPermission memory signerPermission = abi.decode(
             permission,
             (SignerPermission)
@@ -222,7 +192,9 @@ contract AccountV08 is BaseAccount, TokenCallbackHandler, IERC1271, IMISTAccount
         }
         if (signerPermission.startTime > block.timestamp) return false;
         if (signerPermission.endTime != 0 && signerPermission.endTime < block.timestamp) return false;
+        if (signerPermission.callData.length != 0 && signerPermission.callData.length < 4) return false;
         if (signerPermission.callData.length >= 4) {
+            if (userOp.callData.length < 4) return false;
             bytes4 selector = bytes4(signerPermission.callData); // first 4 bytes of callData
             if (selector != bytes4(userOp.callData[:4])) return false;
             if (

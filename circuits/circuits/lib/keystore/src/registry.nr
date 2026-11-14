@@ -13,7 +13,7 @@ use signer::ECRecoverSig;
 pub struct RegistryChange {
     pub registry_leaf: Field,
     pub nonce_nullifier: Field,
-    pub update_nullifier: Field, // Raw nullifier; the caller applies the tree epoch to derive its leaf key.
+    pub update_nullifier: Field, // Inserted directly as the nullifier leaf key.
 }
 
 pub fn authorize_owner<let R: u32, let N: u32>(

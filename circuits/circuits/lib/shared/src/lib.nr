@@ -17,11 +17,6 @@ pub fn get_account_address(
     hash([eth_address, nullifying_public_key])
 }
 
-// Epoch-scoped key for a real or pseudo update nullifier in the nullifier tree.
-pub fn get_nullifier_leaf_key(tree_epoch: Field, update_nullifier: Field) -> Field {
-    hash([tree_epoch, update_nullifier])
-}
-
 // Split 256-bit hash into two 128-bit halves for public output
 // Each half fits safely within the BN254 scalar field
 pub fn split_hashed_message(hashed_message: [u8; 32]) -> (Field, Field) {

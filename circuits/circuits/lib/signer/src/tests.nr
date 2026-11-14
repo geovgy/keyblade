@@ -6,20 +6,20 @@ global VK_HASH: Field = 22;
 
 #[test(should_fail_with = "ecrecover is disabled")]
 fn rejects_disabled_ecdsa() {
-    let signer = Signer::new(SPENDER, false, false, VK_HASH);
+    let signer = Signer::new(SPENDER, false, false, VK_HASH, 0);
     let signature: ECRecoverSig = std::mem::zeroed();
     let _ = signer.verify_auth([0; 32], Option::some(signature), Option::none());
 }
 
 #[test(should_fail_with = "auth proof does not exist")]
 fn rejects_missing_recursive_proof() {
-    let signer = Signer::new(SPENDER, false, false, VK_HASH);
+    let signer = Signer::new(SPENDER, false, false, VK_HASH, 0);
     let _ = signer.verify_auth([0; 32], Option::none(), Option::none());
 }
 
 #[test(should_fail_with = "auth proof verification key hash mismatch")]
 fn rejects_unregistered_recursive_verification_key() {
-    let signer = Signer::new(SPENDER, false, false, VK_HASH);
+    let signer = Signer::new(SPENDER, false, false, VK_HASH, 0);
     let mut auth_proof: RecursiveInnerProof = std::mem::zeroed();
     auth_proof.vk_hash = VK_HASH + 1;
     let _ = signer.verify_auth([0; 32], Option::none(), Option::some(auth_proof));
@@ -54,7 +54,7 @@ fn signature_fixture() -> (EthereumAddress, ECRecoverSig, [u8; 32]) {
 #[test]
 fn authorize_registered_ecdsa() {
     let (spender, signature, message) = signature_fixture();
-    let signer = Signer::new(spender, false, true, VK_HASH);
+    let signer = Signer::new(spender, false, true, VK_HASH, 0);
     let result = signer.verify_auth(message, Option::some(signature), Option::none());
     assert(result == (0x0d52783c4cbad7ebaf7eb943fc648f52, 0x82a52070442fc18d8dd16ddb2fcbaf66));
 }
