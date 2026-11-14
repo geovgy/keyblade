@@ -7,4 +7,9 @@ fs_permissions = [{ access = "read", path = "./test/fixtures" }]
 # Keep the generated registry verifier within the EVM contract size limit.
 optimizer = true
 
+[profile.eez]
+# Keep cross-chain deployment artifacts reproducible and avoid newer EVM opcodes.
+solc_version = "0.8.28"
+evm_version = "cancun"
+
 # See more config options https://github.com/foundry-rs/foundry/blob/master/crates/config/README.md#all-options

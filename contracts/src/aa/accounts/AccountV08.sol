@@ -6,14 +6,14 @@ import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/core/UserOperationLib.sol";
 import {TokenCallbackHandler} from "account-abstraction/accounts/callback/TokenCallbackHandler.sol";
 import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
-import {IMISTAccount} from "../interfaces/IMISTAccount.sol";
+import {IAccountV08} from "../interfaces/IAccountV08.sol";
 import {IAccountRegistry} from "../../core/interfaces/IAccountRegistry.sol";
 import {AuthInputs} from "../../core/types/AccountRegistryTypes.sol";
 import {IAccountAuthorization} from "../../core/interfaces/IAccountAuthorization.sol";
 
-contract AccountV08 is BaseAccount, TokenCallbackHandler, IERC1271, IMISTAccount {
+contract AccountV08 is BaseAccount, TokenCallbackHandler, IERC1271, IAccountV08 {
     IEntryPoint internal immutable _entryPoint;
-    IAccountRegistry internal immutable _registry; // MIST Registry address
+    IAccountRegistry internal immutable _registry; // AccountRegistry address
     
     IAccountAuthorization public immutable verifier; // Verifier address
 

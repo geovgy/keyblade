@@ -900,7 +900,7 @@ contract AccountV08Test is BaseERC4337V08Test {
             })
         );
 
-        // On different chain than MIST Registry
+        // On a different chain than the registry
         vm.chainId(uint256(initialChainId) + 1);
         vm.warp(1000001);
 
@@ -994,7 +994,7 @@ contract AccountV08Test is BaseERC4337V08Test {
             })
         );
 
-        // On different chain than MIST Registry
+        // On a different chain than the registry
         vm.chainId(uint256(initialChainId) + 1);
         vm.warp(1000001);
 

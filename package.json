@@ -6,8 +6,14 @@
   "workspaces": [
     "app",
     "circuits",
-    "contracts"
+    "contracts",
+    "bundler"
   ],
+  "scripts": {
+    "bundler": "bun run --cwd bundler start",
+    "test:bundler": "bun run --cwd bundler test",
+    "typecheck:bundler": "bun run --cwd bundler typecheck"
+  },
   "devDependencies": {
     "@types/bun": "latest"
   },

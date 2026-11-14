@@ -9,7 +9,7 @@ import {AccountRegistry} from "../../src/core/AccountRegistry.sol";
 contract DeployRegistry is Script {
     function run() external {
         uint256 deployerPrivateKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
-        bytes32 salt = keccak256(abi.encodePacked("MIST"));
+        bytes32 salt = keccak256(abi.encodePacked("KEYBLADE"));
         address poseidon2 = vm.envAddress("POSEIDON2");
         address verifier = vm.envAddress("REGISTRY_VERIFIER");
 

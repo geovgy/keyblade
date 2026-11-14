@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.23;
 
-import {IMISTAccount} from "../interfaces/IMISTAccount.sol";
+import {IAccountV08} from "../interfaces/IAccountV08.sol";
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 
@@ -28,7 +28,7 @@ contract AccountFactory {
         if (account.code.length != 0) return account;
         account = Clones.cloneDeterministic(implementation, salt);
         emit AccountCreated(account, implementation, owner_, chainId_, nonce);
-        IMISTAccount(account).initialize(owner_, chainId_);
+        IAccountV08(account).initialize(owner_, chainId_);
         return account;
     }
 
