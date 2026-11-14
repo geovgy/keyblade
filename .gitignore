@@ -36,3 +36,6 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # circuits
 circuits/circuits/**/target
 circuits/circuits/**/out
+
+# Generated browser circuit artifacts
+app/public/circuits/

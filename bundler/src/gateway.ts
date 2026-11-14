@@ -213,7 +213,9 @@ export class ViemGateway implements Gateway {
   async estimateBundle(op: UserOperation, fees?: Fees) {
     try {
       return await this.composer.estimateGas({
-        account: this.account,
+        // Address-only simulation avoids viem preparing a local-account transaction
+        // and adding legacy gasPrice alongside our EIP-1559 fee fields.
+        account: this.address,
         to: this.config.entryPoint,
         data: handleOpsData(op, this.address),
         gas: this.config.maxBundleGas,
@@ -228,7 +230,7 @@ export class ViemGateway implements Gateway {
   async estimateProbe(op: UserOperation, phase: 0 | 1) {
     try {
       return await this.composer.estimateGas({
-        account: this.account,
+        account: this.address,
         to: this.config.simulationAddress,
         data: encodeFunctionData({
           abi: simulationAbi,

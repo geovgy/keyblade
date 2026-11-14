@@ -12,7 +12,11 @@
   "scripts": {
     "bundler": "bun run --cwd bundler start",
     "test:bundler": "bun run --cwd bundler test",
-    "typecheck:bundler": "bun run --cwd bundler typecheck"
+    "typecheck:bundler": "bun run --cwd bundler typecheck",
+    "app": "bun run --cwd app dev",
+    "build:app": "bun run --cwd app build",
+    "test:app": "bun run --cwd app test",
+    "lint:app": "bun run --cwd app lint"
   },
   "devDependencies": {
     "@types/bun": "latest"

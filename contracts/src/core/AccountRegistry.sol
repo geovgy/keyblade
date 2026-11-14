@@ -24,7 +24,7 @@ contract AccountRegistry is IAccountRegistry, EIP712 {
     bytes32 private immutable eip712DomainLo;
 
     uint8 internal constant MERKLE_DEPTH = 32;
-    uint256 public constant ROOT_VALIDITY_DURATION = 300000;
+    uint256 public constant ROOT_VALIDITY_DURATION = 5 minutes;
     uint256 public constant NO_LOW_NULLIFIER_INDEX = type(uint256).max;
 
     uint256 public currentEpoch;

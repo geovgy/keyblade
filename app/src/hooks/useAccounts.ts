@@ -1,0 +1,361 @@
+import { useMemo, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { useWalletClient, useSwitchChain } from "wagmi";
+import {
+  createPublicClient,
+  decodeFunctionData,
+  http,
+  toHex,
+  type Address,
+  type Hex,
+} from "viem";
+import { UserOperationReceiptNotFoundError } from "viem/account-abstraction";
+import { config } from "../lib/config";
+import { executionChain } from "../lib/wallet";
+import { accountAbi, entryPointAbi } from "../lib/abi";
+import {
+  createAAService,
+  restorePending,
+  UserOperationExecutionError,
+  type ExecuteRequest,
+  type PendingOperation,
+} from "../lib/aa";
+import {
+  prepareAuthorization,
+  loadRegistry,
+  type RegistrySnapshot,
+} from "../lib/registry";
+import {
+  hash,
+  type KeystoreIdentity,
+  type KeystoreLeafRecord,
+} from "../lib/keystore";
+import {
+  readRecovery,
+  saveRecovery,
+  saveStealthAccount,
+  type RecoveryScope,
+  type SavedStealthAccount,
+} from "../lib/storage";
+
+type ExecutionInput = {
+  record: SavedStealthAccount;
+  leaf: KeystoreLeafRecord;
+  target: Address;
+  value: bigint;
+  data: Hex;
+  permission: Hex;
+  sponsor: boolean;
+};
+
+export function useAccounts(
+  scope: RecoveryScope,
+  identity: KeystoreIdentity,
+  snapshot?: RegistrySnapshot,
+) {
+  const [stage, setStage] = useState("");
+  const [revision, setRevision] = useState(0);
+  const { data: wallet } = useWalletClient();
+  const { switchChainAsync } = useSwitchChain();
+  const service = useMemo(
+    () =>
+      config.executionRpc &&
+      config.bundlerUrl &&
+      config.pimlicoUrl &&
+      config.entryPoint &&
+      config.factory &&
+      config.implementation &&
+      config.verifier
+        ? createAAService({
+            chain: executionChain,
+            rpcUrl: config.executionRpc,
+            bundlerUrl: config.bundlerUrl,
+            pimlicoUrl: config.pimlicoUrl,
+            entryPoint: config.entryPoint,
+            registry: scope.registry as Address,
+            sourceChainId: BigInt(scope.chainId),
+            factory: config.factory,
+            implementation: config.implementation,
+            verifier: config.verifier,
+            verificationGasFloor: config.verificationGasFloor,
+          })
+        : undefined,
+    [scope.registry, scope.chainId],
+  );
+
+  const readPending = (): PendingOperation[] =>
+    readRecovery(scope)
+      .operations.filter(
+        (o) =>
+          o.factory.toLowerCase() === config.factory?.toLowerCase() &&
+          o.implementation.toLowerCase() ===
+            config.implementation?.toLowerCase() &&
+          o.pending.chainId === config.executionChainId &&
+          o.pending.entryPoint.toLowerCase() ===
+            config.entryPoint?.toLowerCase(),
+      )
+      .map((o) => o.pending);
+  const persist = async (pending: PendingOperation) => {
+    if (!config.factory || !config.implementation)
+      throw new Error("Deployment configuration missing");
+    const data = readRecovery(scope);
+    data.operations = data.operations.filter(
+      (o) =>
+        o.pending.userOpHash !== pending.userOpHash ||
+        o.pending.signatureHash !== pending.signatureHash,
+    );
+    data.operations.push({
+      pending,
+      factory: config.factory,
+      implementation: config.implementation,
+    });
+    saveRecovery(data);
+    setRevision((x) => x + 1);
+  };
+  // A confirmed nonce settles every saved proof attempt for that same operation slot.
+  function clearNonce(pending: PendingOperation) {
+    const data = readRecovery(scope);
+    data.operations = data.operations.filter(
+      ({ pending: p }) =>
+        p.chainId !== pending.chainId ||
+        p.entryPoint.toLowerCase() !== pending.entryPoint.toLowerCase() ||
+        p.operation.sender.toLowerCase() !==
+          pending.operation.sender.toLowerCase() ||
+        BigInt(p.operation.nonce) !== BigInt(pending.operation.nonce),
+    );
+    saveRecovery(data);
+    setRevision((x) => x + 1);
+  }
+  async function request(input: ExecutionInput): Promise<ExecuteRequest> {
+    if (!service || !wallet || !snapshot || !config.executionChainId)
+      throw new Error("Account service or snapshot unavailable");
+    if (
+      BigInt(input.leaf.keystore.signer.address) !==
+      BigInt(wallet.account.address)
+    )
+      throw new Error("Connect the wallet for the selected ECDSA signer");
+    await switchChainAsync({ chainId: config.executionChainId });
+    const fresh = await loadRegistry(
+      createPublicClient({ transport: http(config.rollupRpc) }),
+      {
+        address: scope.registry as Address,
+        fromBlock: config.deploymentStartBlock!,
+      },
+    );
+    if (fresh.chainId !== scope.chainId)
+      throw new Error("RollupX RPC chain mismatch");
+    const trees = fresh.state.epoch(input.leaf.epoch);
+    const rootsHash = hash([
+      input.leaf.epoch,
+      trees.registry.root ?? 0n,
+      trees.nullifiers.root,
+    ]);
+    return {
+      ...input,
+      ownerLeaf: input.leaf,
+      rootsHash,
+      authorize: async (context) => {
+        setStage(
+          context.stage === "estimate"
+            ? "1 / 2 · Sign and prove for gas estimation"
+            : "2 / 2 · Sign and prove final operation",
+        );
+        const signature = await wallet.signTypedData({
+          ...context.typedData,
+          account: wallet.account,
+        });
+        const proof = await prepareAuthorization({
+          snapshot: fresh,
+          leaf: input.leaf,
+          secret: identity.nullifyingSecret,
+          blinding: input.record.blinding,
+          digest: context.userOpHash,
+          signature,
+        });
+        return {
+          proof: toHex(proof.proof),
+          isOwner: input.leaf.keystore.signer.is_owner,
+          nullifier: toHex(BigInt(proof.publicInputs[2]), { size: 32 }),
+          rootsHash: BigInt(proof.publicInputs[0]),
+          permission: input.permission,
+        };
+      },
+    };
+  }
+  async function submit(
+    prepared: Awaited<ReturnType<NonNullable<typeof service>["prepare"]>>,
+  ) {
+    if (!service) throw new Error("Execution configuration missing");
+    setStage("Submitting signed operation");
+    let saved: PendingOperation | undefined;
+    try {
+      const receipt = await service.send(prepared, async (pending) => {
+        await persist(pending);
+        saved = pending;
+      });
+      if (saved) clearNonce(saved);
+      setStage(`Operation confirmed: ${receipt.receipt.transactionHash}`);
+      return receipt;
+    } catch (error) {
+      if (error instanceof UserOperationExecutionError && saved) {
+        clearNonce(saved);
+        setStage(`Execution failed: ${error.receipt.receipt.transactionHash}`);
+      }
+      throw error;
+    }
+  }
+  async function resolve(pending: PendingOperation) {
+    if (
+      !service ||
+      !config.executionChainId ||
+      !config.entryPoint ||
+      !config.executionRpc
+    )
+      throw new Error("Execution configuration missing");
+    const restored = restorePending(
+      pending,
+      config.executionChainId,
+      config.entryPoint,
+    );
+    try {
+      const receipt = await service.receipt(restored);
+      clearNonce(pending);
+      setStage(`Operation confirmed: ${receipt.receipt.transactionHash}`);
+      return true;
+    } catch (error) {
+      if (error instanceof UserOperationExecutionError) {
+        clearNonce(pending);
+        setStage(`Execution failed: ${error.receipt.receipt.transactionHash}`);
+      }
+      if (!(error instanceof UserOperationReceiptNotFoundError)) throw error;
+    }
+    const client = createPublicClient({
+      chain: executionChain,
+      transport: http(config.executionRpc),
+    });
+    if ((await client.getChainId()) !== config.executionChainId)
+      throw new Error("Execution chain mismatch");
+    const nonce = await client.readContract({
+      address: config.entryPoint,
+      abi: entryPointAbi,
+      functionName: "getNonce",
+      args: [restored.operation.sender, 0n],
+    });
+    if (nonce > restored.operation.nonce) {
+      clearNonce(pending);
+      setStage(
+        "This account nonce has already been consumed. Check its chain history for the transaction outcome.",
+      );
+      return true;
+    }
+    if (nonce !== restored.operation.nonce)
+      throw new Error("Pending operation nonce does not match EntryPoint");
+    return false;
+  }
+  const create = useMutation({
+    mutationFn: async () => {
+      if (!service || !config.executionChainId)
+        throw new Error("Execution configuration missing");
+      const record = await service.createRecord(identity.accountAddress);
+      saveStealthAccount(scope, {
+        ...record,
+        executionChainId: config.executionChainId,
+      });
+      setRevision((x) => x + 1);
+      return record;
+    },
+  });
+  const execute = useMutation({
+    mutationFn: async (input: ExecutionInput) => {
+      if (!service) throw new Error("Execution configuration missing");
+      if (
+        readPending().some(
+          (p) =>
+            p.operation.sender.toLowerCase() ===
+            input.record.aaAddress.toLowerCase(),
+        )
+      )
+        throw new Error(
+          "Resolve this account’s pending operation before preparing another.",
+        );
+      return submit(await service.prepare(await request(input)));
+    },
+  });
+  const retry = useMutation({
+    mutationFn: async (pending: PendingOperation) => {
+      if (await resolve(pending)) return;
+      return submit(
+        restorePending(pending, config.executionChainId!, config.entryPoint!),
+      );
+    },
+  });
+  const refresh = useMutation({
+    mutationFn: async ({
+      pending,
+      leaf,
+      sponsor,
+      permission,
+    }: {
+      pending: PendingOperation;
+      leaf: KeystoreLeafRecord;
+      sponsor: boolean;
+      permission: Hex;
+    }) => {
+      if (!service || !config.executionChainId || !config.entryPoint)
+        throw new Error("Execution configuration missing");
+      if (await resolve(pending)) return;
+      const restored = restorePending(
+        pending,
+        config.executionChainId,
+        config.entryPoint,
+      );
+      const record = readRecovery(scope).accounts.find(
+        (a) =>
+          a.executionChainId === pending.chainId &&
+          a.aaAddress.toLowerCase() ===
+            restored.operation.sender.toLowerCase() &&
+          a.factory.toLowerCase() === config.factory?.toLowerCase() &&
+          a.implementation.toLowerCase() ===
+            config.implementation?.toLowerCase(),
+      );
+      if (!record)
+        throw new Error(
+          "Restore this account’s blinding from a recovery file first",
+        );
+      const call = decodeFunctionData({
+        abi: accountAbi,
+        data: restored.operation.callData,
+      });
+      if (call.functionName !== "execute")
+        throw new Error(
+          "Pending operation is not a supported account execution",
+        );
+      const [target, value, data] = call.args;
+      const input = await request({
+        record,
+        leaf,
+        target,
+        value,
+        data,
+        permission,
+        sponsor,
+      });
+      return submit(await service.reprepare(restored, input));
+    },
+  });
+  return {
+    create,
+    execute,
+    retry,
+    refresh,
+    stage,
+    revision,
+    accounts: readRecovery(scope).accounts.filter(
+      (a) =>
+        a.executionChainId === config.executionChainId &&
+        a.factory.toLowerCase() === config.factory?.toLowerCase() &&
+        a.implementation.toLowerCase() === config.implementation?.toLowerCase(),
+    ),
+    pending: readPending(),
+  };
+}

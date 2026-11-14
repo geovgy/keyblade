@@ -2,7 +2,7 @@
 
 ## Current delivery
 
-Step 1 is confirmed by the project owner: use EEZ's RollupX devnet and composer. Steps 2–4 are implemented as [split deployment](../contracts/script/deploy/DeployEEZ.s.sol), a [rollback-only gas simulation helper](../contracts/src/aa/simulation/EEZBundlerSimulation.sol), and the [TypeScript/viem bundler workspace](../bundler/README.md). Deployment and live composer acceptance remain operational/integration checks. Step 5 and the app are explicitly deferred.
+Step 1 is confirmed by the project owner: use EEZ's RollupX devnet and composer. Steps 2–4 are implemented as [split deployment](../contracts/script/deploy/DeployEEZ.s.sol), a [rollback-only gas simulation helper](../contracts/src/aa/simulation/EEZBundlerSimulation.sol), and the [TypeScript/viem bundler workspace](../bundler/README.md). Deployment and live composer acceptance remain operational/integration checks. Step 5 is implemented in the [browser client](../app/README.md): local identity and witness recovery, signer management, counterfactual accounts, and the custom-bundler/Pimlico UserOperation pipeline. Step 6 changes only the registry root lifetime to five minutes. Step 7 remains with the project owner; no live deployment or cross-chain acceptance is claimed.
 
 ## Target architecture
 
@@ -40,17 +40,21 @@ Expose the ERC-7769 methods eth_sendUserOperation, eth_estimateUserOperationGas,
 
 Configure the supported composer simulation path explicitly. RollupX's current ingress composes eth_estimateGas while forwarding ordinary eth_call; cross-chain state overrides are unsupported. EEZBundlerSimulation therefore uses canonical EntryPoint.delegateAndRevert to run estimation-only stub-signature probes with complete rollback. Actual submission preflights unchanged handleOps, with genuine signature checks. Estimate validation and execution separately, account for calldata overhead, and return structured failures when the backend cannot perform the required composed simulation. Keep resource limits and a bounded/persistent record of submissions. Do not expose debug APIs by default.
 
-## 5. Client proof and UserOperation pipeline — deferred
+## 5. Client proof and UserOperation pipeline — implemented
 
-Do not change circuits, SDK helpers or app in this implementation. Later, reconstruct RollupX registry and nullifier witnesses, calculate counterfactual addresses, finalize gas/fee fields and EntryPoint's UserOperation hash, generate authorization proofs and encode HonkSignature. Align older SDK shapes with the current circuit. Signed UserOperation field changes require a fresh proof.
+The app connects viem/wagmi wallets through ConnectKit and derives a local nullifying secret from the recovery signature's r/s halves with Poseidon2. It reconstructs RollupX registry and nullifier witnesses, retains full leaf history, and supports registration, addition, update and deletion of signers. AccountFactory address reads save counterfactual AccountV08 accounts before deployment. TanStack Query coordinates reusable reads and mutations; shadcn primitives provide the UI.
 
-## 6. Freshness and signature policy — remaining
+Pimlico supplies fee quotes and optional sponsorship. The controlled bundler estimates and submits operations. The browser signs and proves the exact EntryPoint v0.8 digest after gas/paymaster finalization, durably saves pending operations, and includes factory calldata only when deployment is needed. Proof refresh preserves the original intent and nonce. The checked-in ZK Honk verifiers require Barretenberg's `verifierTarget: 'evm'`; legacy `keccak: true` produces a different proof format.
 
-AccountRegistry accepts retired roots for 300,000 seconds (about 3.5 days). Decide whether that revocation delay is intended. Keep authorization root expiry distinct from EEZ's same-block/root-pin validity. Use EntryPoint's mainnet nonce and hash for UserOperation replay protection; read-only verification does not consume authorization nullifiers.
+An existing circuit issue affects some unpaired LeanIMT paths: compressed path indices differ from the physical index used by revocation nullifiers. The app rejects those witnesses. A genuine Noir regression demonstrates that this guard does not fix the underlying verifier's acceptance of externally generated proofs using the wrong revocation index. Circuits and generated verifiers are unchanged as requested; see the app README before deploying.
+
+## 6. Freshness and signature policy — root lifetime corrected
+
+AccountRegistry now accepts retired roots for `5 minutes` (300 seconds), correcting the 300,000-second typo. This is the only contract change in this implementation. Keep authorization root expiry distinct from EEZ's same-block/root-pin validity. Use EntryPoint's mainnet nonce and hash for UserOperation replay protection; read-only verification does not consume authorization nullifiers.
 
 ERC-1271 callers need separate coverage and a composed simulation/prepared-entry path. An arbitrary ordinary eth_call is not guaranteed to have an EEZ result available.
 
-## 7. Cross-chain acceptance tests — remaining
+## 7. Cross-chain acceptance tests — reserved for project owner
 
 Existing local tests cover genuine auth proofs and EntryPoint execution but not live EEZ composition. Add real proxy/manager tests for owner and permissioned UserOperations, counterfactual creation, missing entries, altered inputs/callers/targets, expired roots, queue replacement, root advancement, delayed inclusion and nonce replay. An authorization failure must prevent execution.
 

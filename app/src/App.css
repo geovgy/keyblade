@@ -1,42 +1,110 @@
-#root {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 2rem;
-  text-align: center;
+.shell {
+  max-width: 1120px;
+  margin: auto;
+  padding: 0 32px;
 }
-
-.logo {
-  height: 6em;
-  padding: 1.5em;
-  will-change: filter;
-  transition: filter 300ms;
+header {
+  height: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #dde2d7;
 }
-.logo:hover {
-  filter: drop-shadow(0 0 2em #646cffaa);
+.brand {
+  font-weight: 800;
+  font-size: 22px;
+  letter-spacing: -1px;
 }
-.logo.react:hover {
-  filter: drop-shadow(0 0 2em #61dafbaa);
+.brand span {
+  color: #89a75b;
 }
-
-@keyframes logo-spin {
-  from {
-    transform: rotate(0deg);
+main {
+  padding: 64px 0;
+}
+.eyebrow {
+  font-size: 11px;
+  letter-spacing: 2px;
+  font-weight: 700;
+  color: #72835e;
+  text-transform: uppercase;
+}
+.intro {
+  max-width: 650px;
+  margin-bottom: 40px;
+}
+.intro h1 {
+  margin: 18px 0;
+}
+.panel {
+  background: #fff;
+  border: 1px solid #e0e4d9;
+  border-radius: 16px;
+  padding: 28px;
+  margin-bottom: 24px;
+}
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+.stack {
+  display: grid;
+  gap: 18px;
+}
+.notice {
+  padding: 16px;
+  border-radius: 8px;
+  background: #f2f1df;
+  color: #686437;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.mono {
+  font-family: monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+footer {
+  padding: 24px 0;
+  border-top: 1px solid #dde2d7;
+  color: #82907d;
+  font-size: 12px;
+}
+@media (max-width: 720px) {
+  .grid {
+    grid-template-columns: 1fr;
   }
-  to {
-    transform: rotate(360deg);
+  .shell {
+    padding: 0 20px;
+  }
+  h1 {
+    font-size: 36px;
+  }
+  main {
+    padding-top: 40px;
   }
 }
-
-@media (prefers-reduced-motion: no-preference) {
-  a:nth-of-type(2) .logo {
-    animation: logo-spin infinite 20s linear;
-  }
+.sticky-register {
+  position: sticky;
+  top: 12px;
+  z-index: 10;
+  margin-bottom: 16px;
+  border: 1px solid #c5c997;
+  box-shadow: 0 4px 16px #20352f12;
 }
-
-.card {
-  padding: 2em;
+input[type="checkbox"] {
+  width: auto;
 }
-
-.read-the-docs {
-  color: #888;
+select {
+  padding: 10px;
+  border: 1px solid #d9ded4;
+  border-radius: 8px;
+  background: white;
+  width: 100%;
 }

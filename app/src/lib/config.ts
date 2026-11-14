@@ -1,0 +1,66 @@
+import { isAddress, zeroAddress, type Address } from "viem";
+
+const env = import.meta.env;
+function chainId(key: string): number | undefined {
+  const value = Number(env[key]);
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+function address(key: string): Address | undefined {
+  const value = env[key];
+  return typeof value === "string" && isAddress(value) && value !== zeroAddress
+    ? value
+    : undefined;
+}
+function endpoint(key: string, relative = false): string | undefined {
+  const value = env[key]?.trim();
+  if (!value) return undefined;
+  if (relative && value.startsWith("/") && !value.startsWith("//"))
+    return value;
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function positiveBigint(key: string): bigint | undefined {
+  const value = env[key]?.trim();
+  if (!value || !/^\d+$/.test(value)) return undefined;
+  const parsed = BigInt(value);
+  return parsed > 0n && parsed < 1n << 128n ? parsed : undefined;
+}
+export const config = {
+  rollupChainId: chainId("VITE_ROLLUPX_CHAIN_ID"),
+  executionChainId: chainId("VITE_EXECUTION_CHAIN_ID"),
+  rollupRpc: endpoint("VITE_ROLLUPX_RPC_URL"),
+  executionRpc: endpoint("VITE_EXECUTION_RPC_URL"),
+  registry: address("VITE_REGISTRY_ADDRESS"),
+  factory: address("VITE_FACTORY_ADDRESS"),
+  implementation: address("VITE_IMPLEMENTATION_ADDRESS"),
+  entryPoint: address("VITE_ENTRYPOINT_ADDRESS"),
+  verifier: address("VITE_AUTHORIZATION_PROXY_ADDRESS"),
+  verificationGasFloor: positiveBigint("VITE_VERIFICATION_GAS_FLOOR"),
+  bundlerUrl: endpoint("VITE_BUNDLER_URL", true),
+  pimlicoUrl: endpoint("VITE_PIMLICO_URL"),
+  walletConnectProjectId: env.VITE_WALLETCONNECT_PROJECT_ID as
+    string | undefined,
+  deploymentStartBlock: /^\d+$/.test(env.VITE_DEPLOYMENT_START_BLOCK ?? "")
+    ? BigInt(env.VITE_DEPLOYMENT_START_BLOCK)
+    : undefined,
+};
+export const missingConfig = Object.entries(config)
+  .filter(
+    ([key, value]) =>
+      !["walletConnectProjectId", "verificationGasFloor"].includes(key) &&
+      value === undefined,
+  )
+  .map(([key]) => key);
+
+if (config.executionChainId && config.executionChainId === config.rollupChainId)
+  missingConfig.push("distinct RollupX and execution chain IDs");
+
+if (
+  env.VITE_VERIFICATION_GAS_FLOOR?.trim() &&
+  config.verificationGasFloor === undefined
+)
+  missingConfig.push("valid positive VITE_VERIFICATION_GAS_FLOOR below 2^128");

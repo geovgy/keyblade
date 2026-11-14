@@ -1,0 +1,544 @@
+import { LeanIMT } from "@zk-kit/lean-imt";
+import { IndexedMerkleTree, type IMTProof } from "indexed-merkle-tree";
+import {
+  domainSeparator,
+  hashTypedData,
+  hexToBytes,
+  isAddress,
+  parseAbi,
+  toHex,
+  type PublicClient,
+  type Address,
+  type Hex,
+} from "viem";
+import type { CompiledCircuit } from "@noir-lang/noir_js";
+import {
+  accountAddress,
+  accountConfigTypes,
+  assertDigest,
+  assertIdentity,
+  field,
+  hash,
+  makeKeystore,
+  nonceNullifier,
+  registryLeaf,
+  signatureWitness,
+  updateNullifier,
+  type Keystore,
+  type KeystoreIdentity,
+  type KeystoreLeafRecord,
+  type SignerConfig,
+} from "./keystore";
+import { Prover, emptyInput } from "./prover";
+
+export type AccountSetLog = {
+  epoch: bigint;
+  registryIndex: bigint;
+  registryLeaf: bigint;
+  previousTreeEpoch: bigint;
+  updateNullifier: bigint;
+  nonceNullifier: bigint;
+};
+export function formatIMTProof(p: IMTProof) {
+  if (p.siblings.length > 64)
+    throw new Error("Nullifier tree exceeds circuit depth");
+  return {
+    leafIdx: p.leafIdx,
+    leafKey: String(p.leaf.key),
+    leafNextIdx: p.leaf.nextIdx,
+    leafNextKey: String(p.leaf.nextKey),
+    leafValue: String(p.leaf.value),
+    root: String(p.root),
+    siblings: p.siblings
+      .map(String)
+      .concat(Array(64 - p.siblings.length).fill("0")),
+  };
+}
+export class RegistryState {
+  private epochs = new Map<
+    string,
+    { registry: LeanIMT<bigint>; nullifiers: IndexedMerkleTree }
+  >();
+  private lastEpoch = 0n;
+  epoch(epoch: string | bigint) {
+    const key = String(field(epoch, "Epoch"));
+    if (!this.epochs.has(key))
+      this.epochs.set(key, {
+        registry: new LeanIMT<bigint>((a, b) => hash([a, b])),
+        nullifiers: new IndexedMerkleTree(hash),
+      });
+    return this.epochs.get(key)!;
+  }
+  apply(log: AccountSetLog) {
+    for (const [name, value] of Object.entries(log)) field(value, name);
+    if (log.epoch < this.lastEpoch || log.previousTreeEpoch > log.epoch)
+      throw new Error("Incomplete or unordered AccountSet history");
+    const current = this.epoch(log.epoch),
+      previous = this.epoch(log.previousTreeEpoch);
+    if (
+      log.registryIndex >= 2n ** 32n ||
+      BigInt(current.registry.size) !== log.registryIndex
+    )
+      throw new Error("Incomplete or unordered AccountSet history");
+    if (
+      log.nonceNullifier === 0n ||
+      log.updateNullifier === 0n ||
+      this.findNullifier(log.nonceNullifier) ||
+      previous.nullifiers.nodes.some(
+        (node) => node.key === log.updateNullifier,
+      ) ||
+      (current === previous && log.nonceNullifier === log.updateNullifier)
+    )
+      throw new Error("Invalid or duplicate registry nullifier");
+    current.registry.insert(log.registryLeaf);
+    // Match AccountRegistry._setAccount insertion order, including rollover.
+    current.nullifiers.insert(log.nonceNullifier, log.nonceNullifier);
+    previous.nullifiers.insert(log.updateNullifier, log.updateNullifier);
+    this.lastEpoch = log.epoch;
+  }
+  assertRoots(epoch: bigint, registryRoot: bigint, nullifierRoot: bigint) {
+    const tree = this.epoch(epoch);
+    if (
+      (tree.registry.root ?? 0n) !== registryRoot ||
+      tree.nullifiers.root !== nullifierRoot
+    )
+      throw new Error("Reconstructed roots differ from pinned chain roots");
+  }
+  findNullifier(key: bigint) {
+    field(key, "Nullifier");
+    for (const [epoch, tree] of this.epochs) {
+      if (tree.nullifiers.nodes.some((node) => node.key === key))
+        return {
+          epoch: BigInt(epoch),
+          proof: tree.nullifiers.generateProof(key),
+        };
+    }
+    return undefined;
+  }
+  witness(record: KeystoreLeafRecord, secret: string) {
+    field(secret, "Nullifying secret");
+    if (hash([secret]) !== field(record.keystore.nullifying_public_key))
+      throw new Error("Nullifying secret does not match saved leaf");
+    const tree = this.epoch(record.epoch);
+    const index = Number(field(record.leafIndex, "Leaf index"));
+    const leaf = registryLeaf(record.keystore);
+    if (
+      !Number.isSafeInteger(index) ||
+      index >= 2 ** 32 ||
+      field(record.registryLeaf) !== leaf ||
+      tree.registry.leaves[index] !== leaf
+    )
+      throw new Error("Saved leaf does not match registry history");
+    const proof = tree.registry.generateProof(index);
+    if (proof.siblings.length > 32)
+      throw new Error("Registry tree exceeds circuit depth");
+    if (proof.index !== index) throw new UnsupportedWitnessError();
+    const key = updateNullifier(secret, record.leafIndex);
+    if (tree.nullifiers.nodes.some((node) => node.key === key))
+      throw new Error("Leaf has been revoked");
+    const exclusion = tree.nullifiers.generateExclusionProof(key);
+    if (!exclusion) throw new Error("Unable to prove leaf is active");
+    return {
+      keystore: record.keystore,
+      leaf_index: record.leafIndex,
+      registry_siblings: proof.siblings
+        .map(String)
+        .concat(Array(32 - proof.siblings.length).fill("0")),
+      nullifier_proof: formatIMTProof(exclusion),
+    };
+  }
+}
+export class UnsupportedWitnessError extends Error {
+  readonly retryable = true;
+  constructor() {
+    super(
+      "This registry leaf has an unsupported compact path (compressed path index differs from raw index). Refresh after registry growth and retry.",
+    );
+    this.name = "UnsupportedWitnessError";
+  }
+}
+
+export const registryAbi = parseAbi([
+  "event AccountSet(uint256 indexed epoch,uint256 indexed registryIndex,uint256 indexed registryLeaf,uint256 previousTreeEpoch,uint256 updateNullifier,uint256 nonceNullifier)",
+  "function currentEpoch() view returns (uint256)",
+  "function roots(uint256) view returns (uint256 registryRoot,uint256 nullifierRoot)",
+  "function setAccount((uint256 authTreeEpoch,uint256 previousTreeEpoch,uint256 authRootsHash,uint256 previousRootsHash,uint256 nonceRootsHash,uint256 registryLeaf,uint256 nonceNullifier,uint256 updateNullifier) entry,bytes proof)",
+]);
+export type RegistrySnapshot = {
+  state: RegistryState;
+  currentEpoch: bigint;
+  chainId: number;
+  address: Address;
+  blockNumber: bigint;
+  blockHash: Hex;
+};
+export async function loadRegistry(
+  client: PublicClient,
+  config: { address: Address; fromBlock: bigint; blockNumber?: bigint },
+): Promise<RegistrySnapshot> {
+  if (!isAddress(config.address, { strict: false }) || config.fromBlock < 0n)
+    throw new Error("Invalid registry configuration");
+  const blockNumber = config.blockNumber ?? (await client.getBlockNumber());
+  if (blockNumber < config.fromBlock)
+    throw new Error("Registry deployment block is after the pinned block");
+  const chainId = await client.getChainId();
+  if (
+    !Number.isSafeInteger(chainId) ||
+    chainId <= 0 ||
+    (client.chain && client.chain.id !== chainId)
+  )
+    throw new Error("Registry RPC chain differs from the configured chain");
+  const before = await client.getBlock({ blockNumber });
+  const state = new RegistryState();
+  const epochs = new Set<bigint>([0n]);
+  // Bound individual requests for providers with log-range limits. Providers may
+  // return logs out of order; sort by their canonical block and log positions.
+  for (let start = config.fromBlock; start <= blockNumber; start += 2000n) {
+    const end = start + 1999n < blockNumber ? start + 1999n : blockNumber;
+    const logs = await client.getLogs({
+      address: config.address,
+      event: registryAbi[0],
+      fromBlock: start,
+      toBlock: end,
+      strict: true,
+    });
+    for (const log of logs)
+      if (
+        log.removed ||
+        log.blockNumber === null ||
+        log.logIndex === null ||
+        log.blockNumber < start ||
+        log.blockNumber > end
+      )
+        throw new Error("Invalid registry log position; retry");
+    logs.sort((a, b) =>
+      a.blockNumber! < b.blockNumber!
+        ? -1
+        : a.blockNumber! > b.blockNumber!
+          ? 1
+          : a.logIndex! - b.logIndex!,
+    );
+    for (const log of logs) {
+      state.apply(log.args);
+      epochs.add(log.args.epoch);
+      epochs.add(log.args.previousTreeEpoch);
+    }
+  }
+  const currentEpoch = await client.readContract({
+    address: config.address,
+    abi: registryAbi,
+    functionName: "currentEpoch",
+    blockNumber,
+  });
+  field(currentEpoch, "Current epoch");
+  epochs.add(currentEpoch);
+  const orderedEpochs = [...epochs].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  if (
+    orderedEpochs.some((epoch, index) => epoch !== BigInt(index)) ||
+    orderedEpochs.at(-1) !== currentEpoch
+  )
+    throw new Error("Incomplete registry epoch history");
+  for (const epoch of orderedEpochs) {
+    const roots = await client.readContract({
+      address: config.address,
+      abi: registryAbi,
+      functionName: "roots",
+      args: [epoch],
+      blockNumber,
+    });
+    state.assertRoots(epoch, ...roots);
+  }
+  const after = await client.getBlock({ blockNumber });
+  if (!before.hash || before.hash !== after.hash)
+    throw new Error("Registry block reorganized; retry");
+  return {
+    state,
+    currentEpoch,
+    chainId,
+    address: config.address,
+    blockNumber,
+    blockHash: before.hash,
+  };
+}
+export function nextNonce(history: KeystoreLeafRecord[]): bigint {
+  const next = history.reduce(
+    (next, leaf) =>
+      field(leaf.nonce, "Saved nonce") >= next ? BigInt(leaf.nonce) + 1n : next,
+    0n,
+  );
+  return field(next, "Next nonce");
+}
+function assertSnapshot(snapshot: RegistrySnapshot) {
+  if (
+    !Number.isSafeInteger(snapshot.chainId) ||
+    snapshot.chainId <= 0 ||
+    !isAddress(snapshot.address, { strict: false })
+  )
+    throw new Error("Invalid registry snapshot chain or address");
+  field(snapshot.currentEpoch, "Current epoch");
+}
+function assertSigningLeaf(leaf: KeystoreLeafRecord, account?: bigint) {
+  if (!leaf.keystore.signer.ecdsa_enabled)
+    throw new Error("This signer does not allow ECDSA authorization");
+  if (account !== undefined && accountAddress(leaf.keystore) !== account)
+    throw new Error("Signer belongs to another keystore account");
+}
+export type AuthorizationOptions = {
+  snapshot: RegistrySnapshot;
+  leaf: KeystoreLeafRecord;
+  secret: string;
+  blinding: string;
+  digest: Hex;
+  signature: Hex;
+};
+export async function buildAuthorizationInputs(
+  options: AuthorizationOptions,
+  circuit: CompiledCircuit,
+) {
+  const { snapshot, leaf, secret, blinding, digest, signature } = options;
+  assertSnapshot(snapshot);
+  assertDigest(digest);
+  field(blinding, "Blinding");
+  assertSigningLeaf(leaf);
+  const authorization = snapshot.state.witness(leaf, secret);
+  const trees = snapshot.state.epoch(leaf.epoch);
+  return {
+    auth_tree_epoch: leaf.epoch,
+    auth_registry_root: String(trees.registry.root ?? 0n),
+    auth_nullifier_root: String(trees.nullifiers.root),
+    hashed_message: [...hexToBytes(digest)],
+    blinding,
+    nullifying_secret: secret,
+    authorization,
+    signature: await signatureWitness(
+      digest,
+      signature,
+      toHex(BigInt(leaf.keystore.signer.address), { size: 20 }),
+    ),
+    auth_proof: emptyInput(circuit, "auth_proof"),
+  };
+}
+export async function prepareAuthorization(options: AuthorizationOptions) {
+  const prover = new Prover("stealth_account_w_role_signature");
+  try {
+    await prover.init();
+    return await prover.prove(
+      await buildAuthorizationInputs(options, prover.circuit),
+    );
+  } finally {
+    await prover.destroy();
+  }
+}
+export type RegistryChangeOptions = {
+  snapshot: RegistrySnapshot;
+  identity: KeystoreIdentity;
+  signer: SignerConfig;
+  nonce: bigint;
+  owner?: KeystoreLeafRecord;
+  previous?: KeystoreLeafRecord;
+  signTypedData: (data: ReturnType<typeof configTypedData>) => Promise<Hex>;
+};
+export async function buildRegistryChangeInputs(
+  options: RegistryChangeOptions,
+  circuit: CompiledCircuit,
+) {
+  const { snapshot, identity, signer, nonce, owner, previous } = options;
+  assertSnapshot(snapshot);
+  assertIdentity(identity);
+  field(nonce, "Nonce");
+  if (nonce > 0n && !owner)
+    throw new Error("An active owner is required after bootstrap");
+  if (nonce === 0n && previous)
+    throw new Error("Updates require a previous nonce");
+  const keystore = makeKeystore(identity, signer);
+  const account = accountAddress(keystore);
+  if (
+    snapshot.state.findNullifier(
+      nonceNullifier(
+        identity.nullifyingSecret,
+        identity.ethAddress,
+        String(nonce),
+      ),
+    )
+  )
+    throw new Error(
+      "Nonce is already used; refresh the complete saved history",
+    );
+  if (owner) {
+    if (!owner.keystore.signer.is_owner)
+      throw new Error("Signer must be an owner");
+    assertSigningLeaf(owner, account);
+  }
+  if (previous && accountAddress(previous.keystore) !== account)
+    throw new Error("Previous leaf belongs to another keystore account");
+  const authEpoch = BigInt(owner?.epoch ?? snapshot.currentEpoch);
+  const previousEpoch = BigInt(previous?.epoch ?? snapshot.currentEpoch);
+  if (
+    authEpoch > snapshot.currentEpoch ||
+    previousEpoch > snapshot.currentEpoch
+  )
+    throw new Error("Saved leaf epoch exceeds pinned registry epoch");
+  const auth = snapshot.state.epoch(authEpoch),
+    prior = snapshot.state.epoch(previousEpoch);
+  let nonceEpoch = snapshot.currentEpoch;
+  let previousNonceProof: ReturnType<typeof formatIMTProof> | undefined;
+  if (nonce > 0n) {
+    const key = nonceNullifier(
+      identity.nullifyingSecret,
+      identity.ethAddress,
+      String(nonce - 1n),
+    );
+    const found = snapshot.state.findNullifier(key);
+    if (!found || found.proof.leaf.value !== key)
+      throw new Error("Previous nonce missing from pinned registry history");
+    previousNonceProof = formatIMTProof(found.proof);
+    nonceEpoch = found.epoch;
+  }
+  const nonceTrees = snapshot.state.epoch(nonceEpoch);
+  // Validate membership and revocation before asking the wallet to sign.
+  const ownerInput = owner
+    ? snapshot.state.witness(owner, identity.nullifyingSecret)
+    : emptyInput(circuit, "owner");
+  const previousInput = previous
+    ? snapshot.state.witness(previous, identity.nullifyingSecret)
+    : emptyInput(circuit, "previous");
+  const data = configTypedData(
+    snapshot,
+    keystore,
+    nonce,
+    previousEpoch,
+    previous,
+  );
+  const digest = hashTypedData(data),
+    domain = domainSeparator({ domain: data.domain });
+  const signature = await options.signTypedData(data);
+  const inputs = {
+    chain_id: String(snapshot.chainId),
+    auth_tree_epoch: String(authEpoch),
+    previous_tree_epoch: String(previousEpoch),
+    auth_registry_root: String(auth.registry.root ?? 0n),
+    auth_nullifier_root: String(auth.nullifiers.root),
+    previous_registry_root: String(prior.registry.root ?? 0n),
+    previous_nullifier_root: String(prior.nullifiers.root),
+    nonce_tree_epoch: String(nonceEpoch),
+    nonce_registry_root: String(nonceTrees.registry.root ?? 0n),
+    nonce_nullifier_root: String(nonceTrees.nullifiers.root),
+    eip712_domain: [...hexToBytes(domain)],
+    is_registering: !previous,
+    new_keystore: keystore,
+    nullifying_secret: identity.nullifyingSecret,
+    nonce: String(nonce),
+    owner: ownerInput,
+    previous: previousInput,
+    previous_nonce_proof:
+      previousNonceProof ?? emptyInput(circuit, "previous_nonce_proof"),
+    signature: await signatureWitness(
+      digest,
+      signature,
+      nonce === 0n
+        ? identity.ethAddress
+        : toHex(BigInt(owner!.keystore.signer.address), { size: 20 }),
+    ),
+    auth_proof: emptyInput(circuit, "auth_proof"),
+  };
+  const expectedPublicInputs = [
+    BigInt(snapshot.chainId),
+    authEpoch,
+    previousEpoch,
+    hash([authEpoch, auth.registry.root ?? 0n, auth.nullifiers.root]),
+    hash([previousEpoch, prior.registry.root ?? 0n, prior.nullifiers.root]),
+    hash([
+      nonceEpoch,
+      nonceTrees.registry.root ?? 0n,
+      nonceTrees.nullifiers.root,
+    ]),
+    registryLeaf(keystore),
+    nonceNullifier(
+      identity.nullifyingSecret,
+      identity.ethAddress,
+      String(nonce),
+    ),
+    previous
+      ? updateNullifier(identity.nullifyingSecret, previous.leafIndex)
+      : hash([
+          identity.nullifyingSecret,
+          hash([identity.ethAddress, nonce]),
+          0,
+        ]),
+    BigInt(`0x${domain.slice(2, 34)}`),
+    BigInt(`0x${domain.slice(34)}`),
+  ];
+  return { inputs, keystore, nonce: String(nonce), expectedPublicInputs };
+}
+export async function prepareRegistryChange(options: RegistryChangeOptions) {
+  const prover = new Prover("registry_set");
+  try {
+    await prover.init();
+    const built = await buildRegistryChangeInputs(options, prover.circuit);
+    const result = await prover.prove(built.inputs);
+    const p = result.publicInputs.map(BigInt);
+    if (
+      p.length !== built.expectedPublicInputs.length ||
+      p.some((value, index) => value !== built.expectedPublicInputs[index])
+    )
+      throw new Error(
+        "Registry proof public inputs differ from requested change",
+      );
+    const entry = {
+      authTreeEpoch: p[1],
+      previousTreeEpoch: p[2],
+      authRootsHash: p[3],
+      previousRootsHash: p[4],
+      nonceRootsHash: p[5],
+      registryLeaf: p[6],
+      nonceNullifier: p[7],
+      updateNullifier: p[8],
+    };
+    return {
+      entry,
+      proof: result,
+      keystore: built.keystore,
+      nonce: built.nonce,
+      write: {
+        address: options.snapshot.address,
+        abi: registryAbi,
+        functionName: "setAccount" as const,
+        args: [entry, toHex(result.proof)] as const,
+      },
+    };
+  } finally {
+    await prover.destroy();
+  }
+}
+export function configTypedData(
+  snapshot: RegistrySnapshot,
+  keystore: Keystore,
+  nonce: bigint,
+  previousEpoch: bigint,
+  previous?: KeystoreLeafRecord,
+) {
+  assertSnapshot(snapshot);
+  field(nonce, "Nonce");
+  field(previousEpoch, "Previous epoch");
+  return {
+    domain: {
+      name: "AccountRegistry",
+      version: "1",
+      chainId: snapshot.chainId,
+      verifyingContract: snapshot.address,
+    },
+    types: accountConfigTypes,
+    primaryType: "AccountConfig" as const,
+    message: {
+      chainId: BigInt(snapshot.chainId),
+      account: accountAddress(keystore),
+      keystoreLeaf: registryLeaf(keystore),
+      nonce,
+      previousTreeEpoch: previousEpoch,
+      previousLeafIndex: field(previous?.leafIndex ?? 0, "Previous leaf index"),
+      isRegistering: !previous,
+    },
+  };
+}

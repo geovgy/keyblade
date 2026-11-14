@@ -1,73 +1,69 @@
-# React + TypeScript + Vite
+# Keystore browser client
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+The app manages RollupX keystore signers and counterfactual AccountV08 accounts. It uses viem, wagmi, ConnectKit, TanStack Query and shadcn components. Proofs run locally in the browser. Deployment and live EEZ acceptance testing remain with the project owner.
 
-Currently, two official plugins are available:
+## Setup
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+Use Bun, Nargo 1.0.0 and the repository's initialized submodules. From the repository root:
 
-## React Compiler
-
-The React Compiler is currently not compatible with SWC. See [this issue](https://github.com/vitejs/vite-plugin-react/issues/428) for tracking the progress.
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```sh
+bun install --frozen-lockfile
+bun run --cwd circuits build
+cp app/.env.example app/.env.local
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+Fill the environment file from verified deployment records, then run `bun run app`. No production addresses or chain IDs are supplied. `VITE_DEPLOYMENT_START_BLOCK` must include the registry deployment; reconstruction requires complete AccountSet history. The execution-chain authorization address is the **EEZ proxy**, while registry and source chain metadata refer to RollupX. WalletConnect is optional; injected wallets work without a project ID.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+`prepare:circuits` copies the compiled registry and authorization artifacts into generated, ignored `public/circuits` files. Development and production builds invoke it automatically. Noir 1.0.0 and Barretenberg 6.0.0 use `verifierTarget: 'evm'` to match the checked-in ZK Honk verifiers. Legacy `keccak: true` produces incompatible non-ZK proofs. The prover initializes Noir's WASM assets explicitly and allocates the required CRS sizes: 2^21 for registration, 2^20 for authorization. First proof generation downloads CRS data from Aztec's public CRS hosts. Proofs can take several minutes and substantial browser memory; test on a desktop browser.
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+Set `VITE_BUNDLER_URL=/rpc/bundler`, plus server-only `BUNDLER_PROXY_URL` and optional `BUNDLER_API_KEY`, for local development. Production hosting needs an equivalent same-origin reverse proxy. Never put the bundler API secret in a `VITE_` variable. The Vite proxy is development-only. Pimlico's browser endpoint must support the configured execution chain and account/paymaster policy.
+
+## Identity and signer history
+
+Connect a wallet and choose **Recover identity**. A stable message scoped to RollupX and its registry produces the recovery signature. The app hashes its r/s halves, reduced to the circuit field, with Poseidon2; it excludes the recovery byte. Repeating the same signature recovers the same secret and keystore field address. Recovery verifies the signer and refuses to overwrite an existing identity with a different secret. Wallets that produce different signatures for the same message require the original backup.
+
+The initial nonce-nullifier lookup controls the persistent registration prompt. Initial registration locks the signer address to the identity wallet and defaults owner/ECDSA to true and both hashes to zero. Flags and hashes remain editable. An active ECDSA owner can add or update signers; delete writes zero address, zero hashes and both flags false. Removing the last usable owner can prevent further management. Custom proof-only signer configurations can be stored, but this client generates ECDSA authorization proofs only.
+
+Browser storage is scoped to the original identity wallet, RollupX chain and registry. Select that identity or import its backup while connecting a rotated ECDSA signer. Registry events do not contain complete signer configurations, so export recovery after every change. Exports contain the private secret, complete confirmed leaves, pending registry writes, archived drafts, saved account blindings and pending signed operations. Keep them private and backed up. Re-signing alone cannot reconstruct lost leaf configurations or random account blindings.
+
+Imports validate commitments and merge history. A valid backup can replace a corrupt local record. Resolve pending registry receipts after reload: confirmed events supply actual epochs/indices, confirmed reverts are removed from pending, and ambiguous writes retain their full configuration. Unused drafts can be archived and rechecked if their wallet transaction confirms later.
+
+## Accounts and transactions
+
+**Save new account** samples a nonzero field blinding and reads AccountFactory's counterfactual address. It saves the blinding, blinded owner and EVM account address without deploying. Fund that address or configure supported Pimlico sponsorship. The first UserOperation includes factory calldata so EntryPoint deploys the account during execution.
+
+Select a saved account and active ECDSA leaf, then supply destination, ETH value and calldata. Permissioned leaves require ABI-encoded `SignerPermission` bytes matching the saved permission hash, account, chain, time window and execution. See [the service API](src/lib/aa-api.md) for the exact signing pipeline.
+
+Pimlico supplies fee quotes and optional sponsorship. The custom bundler estimates gas and submits the finalized operation. Preparation requests two wallet signatures and genuine proofs: one for estimation and one after gas/paymaster finalization. No signed field changes after the final proof. The final operation is persisted before submission, and receipt handling checks operation-level success.
+
+After a timeout, retry the exact saved operation. **Refresh proof for same transaction** preserves sender, nonce, destination, value, calldata and factory intent while using fresh roots/fees/proofs. Both attempts remain saved until their nonce is consumed; either can confirm, and EntryPoint prevents both executing. The controlled bundler rejects replacements for an operation it already tracks. In that case retry the original or reconcile its receipt; refresh is useful for attempts rejected before acceptance, such as expired-root preflight failures. A confirmed execution failure consumes the nonce and clears those pending attempts. New transaction intent stays blocked while an account has unresolved attempts.
+
+Gas estimation changes the UserOperation digest, so the preliminary proof can fail before the full verifier path. The app therefore applies a configurable verification floor and leaves the genuine, unchanged handleOps preflight as the final check. `VITE_VERIFICATION_GAS_FLOOR` defaults to 3,000,000, matching the bundler default; tune it for the deployed EEZ route and set `MAX_VERIFICATION_GAS` at least as high. The isolated direct-verifier test uses 5,000,000 because local Honk verification alone exceeds 4 million gas. This direct path is not a measurement of the EEZ proxy route.
+
+## Existing circuit limitation
+
+`circuits/circuits/lib/shared/src/merkle.nr` consumes an index bit only for nonzero siblings, while the same index determines the revocation nullifier. Some unpaired LeanIMT paths therefore need a compressed index different from their physical event index. The app rejects these witnesses and explains that registry growth may make a usable path available.
+
+This client guard does **not** repair the on-chain circuit issue: a genuine Noir regression shows a revoked physical leaf at index 2 can authorize using compressed index 1 in a three-leaf tree. Arbitrary external proof generators remain able to exploit that mismatch. Circuits and generated verifiers were left unchanged under the requested scope; this needs a separate circuit/verifier correction before relying on revocation security. The only contract change here is `ROOT_VALIDITY_DURATION = 5 minutes`.
+
+## Verification
+
+From the repository root:
+
+```sh
+bun run test:app
+bun run lint:app
+bun run build:app
+bun run test:bundler
+bun run typecheck:bundler
+FOUNDRY_PROFILE=eez forge test --root contracts
 ```
+
+The app suite covers genuine Noir witness execution, registry reconstruction, recovery storage, viem/Pimlico RPC behavior, exact digest signing and pending operation recovery. The optional local integration starts isolated Anvil, installs EntryPoint and its SenderCreator, deploys real checked-in verifiers, registers a keystore with a fresh proof, then deploys/transacts a counterfactual account through the custom bundler:
+
+```sh
+FOUNDRY_PROFILE=eez forge build --root contracts
+bun run --cwd app test:integration
+```
+
+It requires `anvil` on PATH (or `ANVIL_BIN`) and compiled circuits. Allow up to 30 minutes on slow machines. Optional `APP_PROOF_CACHE=/tmp/keystore-proof-cache` reuses test proofs keyed by compiled bytecode and complete witness inputs; use a fresh cache after changing deployment fixtures. It never contacts a live EEZ environment or spends real funds. Cross-chain composition, production sponsorship and live deployment are step 7 and remain untested here.

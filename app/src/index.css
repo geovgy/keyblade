@@ -1,68 +1,98 @@
+@import "tailwindcss";
 :root {
-  font-family: system-ui, Avenir, Helvetica, Arial, sans-serif;
-  line-height: 1.5;
-  font-weight: 400;
-
-  color-scheme: light dark;
-  color: rgba(255, 255, 255, 0.87);
-  background-color: #242424;
-
+  font-family: "DM Sans", sans-serif;
+  color: #20352f;
+  background: #f6f7f2;
   font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+  font-weight: 400;
 }
-
-a {
-  font-weight: 500;
-  color: #646cff;
-  text-decoration: inherit;
+* {
+  box-sizing: border-box;
 }
-a:hover {
-  color: #535bf2;
-}
-
 body {
   margin: 0;
-  display: flex;
-  place-items: center;
-  min-width: 320px;
-  min-height: 100vh;
 }
-
-h1 {
-  font-size: 3.2em;
-  line-height: 1.1;
+button,
+input,
+textarea {
+  font: inherit;
 }
-
 button {
-  border-radius: 8px;
-  border: 1px solid transparent;
-  padding: 0.6em 1.2em;
-  font-size: 1em;
-  font-weight: 500;
-  font-family: inherit;
-  background-color: #1a1a1a;
   cursor: pointer;
-  transition: border-color 0.25s;
 }
-button:hover {
-  border-color: #646cff;
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
-button:focus,
-button:focus-visible {
-  outline: 4px auto -webkit-focus-ring-color;
+a {
+  color: inherit;
 }
-
-@media (prefers-color-scheme: light) {
-  :root {
-    color: #213547;
-    background-color: #ffffff;
-  }
-  a:hover {
-    color: #747bff;
-  }
-  button {
-    background-color: #f9f9f9;
-  }
+input,
+textarea {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #d9ded4;
+  border-radius: 8px;
+  background: #fff;
+  color: inherit;
+}
+label {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+}
+h1,
+h2,
+h3 {
+  font-family: Manrope, sans-serif;
+}
+h1 {
+  font-size: 48px;
+  letter-spacing: -2px;
+  line-height: 1.12;
+}
+h2 {
+  font-size: 22px;
+  letter-spacing: -0.6px;
+}
+p {
+  line-height: 1.65;
+  color: #6c786f;
+}
+.button {
+  border: 0;
+  border-radius: 8px;
+  padding: 12px 18px;
+  background: #203f32;
+  color: white;
+  font-weight: 600;
+}
+.button.secondary {
+  background: #edf0e7;
+  color: #294333;
+}
+:focus-visible {
+  outline: 3px solid #83a36c;
+  outline-offset: 3px;
+}
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+:root {
+  --background: #f6f7f2;
+  --foreground: #20352f;
+  --primary: #203f32;
+  --primary-foreground: #fff;
+  --card: #fff;
+  --muted: #edf0e7;
+  --input: #d9ded4;
+  --ring: #83a36c;
 }

@@ -1,0 +1,296 @@
+import { isAddress } from "viem";
+import {
+  accountAddress,
+  hash,
+  registryLeaf,
+  FIELD,
+  type KeystoreIdentity,
+  type KeystoreLeafRecord,
+} from "./keystore";
+import { restorePending, type PendingOperation, type AARecord } from "./aa";
+export type RecoveryScope = {
+  chainId: number;
+  registry: string;
+  wallet: string;
+};
+export type SavedStealthAccount = AARecord & { executionChainId: number };
+export type PendingWrite = {
+  id: string;
+  record: KeystoreLeafRecord;
+  txHash?: `0x${string}`;
+};
+export type RecoveryData = {
+  version: 1;
+  scope: RecoveryScope;
+  identity?: KeystoreIdentity;
+  pending: PendingWrite[];
+  drafts: PendingWrite[];
+  leaves: KeystoreLeafRecord[];
+  accounts: SavedStealthAccount[];
+  operations: {
+    factory: string;
+    implementation: string;
+    pending: PendingOperation;
+  }[];
+};
+const key = (scope: RecoveryScope) =>
+  `eez:recovery:1:${scope.chainId}:${scope.registry.toLowerCase()}:${scope.wallet.toLowerCase()}`;
+const scalar = (value: unknown): value is string =>
+  typeof value === "string" && /^\d+$/.test(value) && BigInt(value) < FIELD;
+function validLeaf(record: KeystoreLeafRecord): boolean {
+  try {
+    const k = record.keystore;
+    return (
+      scalar(record.epoch) &&
+      scalar(record.leafIndex) &&
+      scalar(record.nonce) &&
+      scalar(record.registryLeaf) &&
+      (scalar(k.eth_address) || isAddress(k.eth_address)) &&
+      scalar(k.nullifying_public_key) &&
+      (scalar(k.signer.address) || isAddress(k.signer.address)) &&
+      typeof k.signer.is_owner === "boolean" &&
+      typeof k.signer.ecdsa_enabled === "boolean" &&
+      scalar(k.signer.auth_proof_vk_hash) &&
+      scalar(k.signer.permission_hash) &&
+      registryLeaf(k).toString() === record.registryLeaf
+    );
+  } catch {
+    return false;
+  }
+}
+export const emptyRecovery = (scope: RecoveryScope): RecoveryData => ({
+  version: 1,
+  scope,
+  leaves: [],
+  pending: [],
+  drafts: [],
+  accounts: [],
+  operations: [],
+});
+export function readRecovery(scope: RecoveryScope): RecoveryData {
+  const raw = localStorage.getItem(key(scope));
+  return raw ? parseRecovery(raw, scope) : emptyRecovery(scope);
+}
+export function parseRecovery(raw: string, scope: RecoveryScope): RecoveryData {
+  try {
+    const data = JSON.parse(raw) as RecoveryData;
+    if (
+      data.version !== 1 ||
+      !data.scope ||
+      key(data.scope) !== key(scope) ||
+      !Array.isArray(data.leaves) ||
+      !data.leaves.every(validLeaf) ||
+      !Array.isArray(data.pending) ||
+      !data.pending.every(
+        (p) =>
+          typeof p.id === "string" &&
+          validLeaf(p.record) &&
+          (!p.txHash || /^0x[\da-f]{64}$/i.test(p.txHash)),
+      ) ||
+      !Array.isArray(data.accounts)
+    )
+      throw new Error();
+    if (
+      data.identity &&
+      (!isAddress(data.identity.ethAddress) ||
+        data.identity.ethAddress.toLowerCase() !== scope.wallet.toLowerCase() ||
+        !scalar(data.identity.nullifyingSecret) ||
+        hash([
+          data.identity.ethAddress,
+          hash([data.identity.nullifyingSecret]),
+        ]).toString() !== data.identity.accountAddress)
+    )
+      throw new Error();
+    for (const a of data.accounts) {
+      if (
+        !scalar(a.blinding) ||
+        BigInt(a.blinding) === 0n ||
+        !scalar(a.keystoreAccount) ||
+        !scalar(a.accountAddress) ||
+        hash([a.keystoreAccount, a.blinding]).toString() !== a.accountAddress ||
+        !isAddress(a.aaAddress) ||
+        !isAddress(a.factory) ||
+        !isAddress(a.implementation) ||
+        !Number.isSafeInteger(a.executionChainId) ||
+        a.executionChainId <= 0 ||
+        a.sourceChainId !== String(scope.chainId) ||
+        !scalar(a.factoryNonce) ||
+        typeof a.id !== "string"
+      )
+        throw new Error();
+    }
+    data.drafts ??= [];
+    if (
+      !Array.isArray(data.drafts) ||
+      !data.drafts.every((p) => typeof p.id === "string" && validLeaf(p.record))
+    )
+      throw new Error();
+    data.operations ??= [];
+    if (!Array.isArray(data.operations)) throw new Error();
+    for (const op of data.operations) {
+      if (!isAddress(op.factory) || !isAddress(op.implementation))
+        throw new Error();
+      restorePending(op.pending, op.pending.chainId, op.pending.entryPoint);
+    }
+    if (
+      data.identity &&
+      [
+        ...data.leaves,
+        ...data.pending.map((p) => p.record),
+        ...data.drafts.map((p) => p.record),
+      ].some(
+        (r) =>
+          accountAddress(r.keystore).toString() !==
+          data.identity!.accountAddress,
+      )
+    )
+      throw new Error();
+    if (
+      data.identity &&
+      data.accounts.some(
+        (a) => a.keystoreAccount !== data.identity!.accountAddress,
+      )
+    )
+      throw new Error();
+    return data;
+  } catch {
+    throw new Error(
+      "Recovery file is invalid or belongs to another wallet, chain, or registry.",
+    );
+  }
+}
+export function saveRecovery(data: RecoveryData) {
+  parseRecovery(JSON.stringify(data), data.scope);
+  localStorage.setItem(key(data.scope), JSON.stringify(data));
+}
+export function appendConfirmedLeaf(
+  scope: RecoveryScope,
+  leaf: KeystoreLeafRecord,
+  pendingId?: string,
+) {
+  const data = readRecovery(scope);
+  if (
+    !data.leaves.some(
+      (x) => x.epoch === leaf.epoch && x.leafIndex === leaf.leafIndex,
+    )
+  )
+    data.leaves.push(leaf);
+  if (pendingId) data.pending = data.pending.filter((p) => p.id !== pendingId);
+  if (pendingId) data.drafts = data.drafts.filter((p) => p.id !== pendingId);
+  saveRecovery(data);
+}
+export function savePendingWrite(scope: RecoveryScope, pending: PendingWrite) {
+  const data = readRecovery(scope);
+  data.pending = [...data.pending.filter((p) => p.id !== pending.id), pending];
+  saveRecovery(data);
+}
+export function saveStealthAccount(
+  scope: RecoveryScope,
+  account: SavedStealthAccount,
+) {
+  const data = readRecovery(scope);
+  if (
+    !data.accounts.some(
+      (x) =>
+        x.executionChainId === account.executionChainId &&
+        x.factory.toLowerCase() === account.factory.toLowerCase() &&
+        x.implementation.toLowerCase() ===
+          account.implementation.toLowerCase() &&
+        x.aaAddress.toLowerCase() === account.aaAddress.toLowerCase(),
+    )
+  )
+    data.accounts.push(account);
+  saveRecovery(data);
+}
+
+export function localIdentities(
+  chainId: number,
+  registry: string,
+): RecoveryData[] {
+  const result: RecoveryData[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!k?.startsWith(`eez:recovery:1:${chainId}:${registry.toLowerCase()}:`))
+      continue;
+    const raw = localStorage.getItem(k);
+    if (!raw) continue;
+    try {
+      const scope = JSON.parse(raw).scope as RecoveryScope;
+      const data = parseRecovery(raw, scope);
+      if (data.identity) result.push(data);
+    } catch {
+      /* A corrupt record can still be restored from a backup. */
+    }
+  }
+  return result;
+}
+
+export function importRecovery(data: RecoveryData) {
+  data = parseRecovery(JSON.stringify(data), data.scope);
+  const raw = localStorage.getItem(key(data.scope));
+  let current = emptyRecovery(data.scope);
+  if (raw) {
+    try {
+      current = parseRecovery(raw, data.scope);
+    } catch {
+      /* A validated backup can replace an unreadable local record. */
+    }
+  }
+  if (
+    current.identity &&
+    data.identity &&
+    current.identity.accountAddress !== data.identity.accountAddress
+  )
+    throw new Error("Recovery identity mismatch");
+  const leaves = new Map(
+    current.leaves.map((l) => [`${l.epoch}:${l.leafIndex}`, l]),
+  );
+  for (const leaf of data.leaves) {
+    const id = `${leaf.epoch}:${leaf.leafIndex}`;
+    const old = leaves.get(id);
+    if (old && old.registryLeaf !== leaf.registryLeaf)
+      throw new Error("Conflicting confirmed leaf");
+    leaves.set(id, leaf);
+  }
+  const pending = new Map(
+    [...current.pending, ...data.pending].map((p) => [p.id, p]),
+  );
+  const drafts = new Map(
+    [...current.drafts, ...data.drafts].map((p) => [p.id, p]),
+  );
+  const accounts = new Map(
+    [...current.accounts, ...data.accounts].map((a) => [
+      `${a.executionChainId}:${a.factory.toLowerCase()}:${a.implementation.toLowerCase()}:${a.aaAddress.toLowerCase()}`,
+      a,
+    ]),
+  );
+  const operations = new Map(
+    [...current.operations, ...data.operations].map((o) => [
+      `${o.pending.chainId}:${o.pending.entryPoint.toLowerCase()}:${o.pending.userOpHash.toLowerCase()}:${o.pending.signatureHash.toLowerCase()}`,
+      o,
+    ]),
+  );
+  saveRecovery({
+    ...data,
+    identity: data.identity ?? current.identity,
+    leaves: [...leaves.values()],
+    pending: [...pending.values()].filter(
+      (p) =>
+        ![...leaves.values()].some(
+          (l) =>
+            l.nonce === p.record.nonce &&
+            l.registryLeaf === p.record.registryLeaf,
+        ),
+    ),
+    drafts: [...drafts.values()].filter(
+      (p) =>
+        ![...leaves.values()].some(
+          (l) =>
+            l.nonce === p.record.nonce &&
+            l.registryLeaf === p.record.registryLeaf,
+        ),
+    ),
+    accounts: [...accounts.values()],
+    operations: [...operations.values()],
+  });
+}

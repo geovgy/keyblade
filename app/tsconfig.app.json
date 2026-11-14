@@ -18,7 +18,8 @@
 
     /* Linting */
     "strict": true,
-    "noUnusedLocals": true,
+    /* ESLint checks unused locals; indexed-merkle-tree publishes TS sources. */
+    "noUnusedLocals": false,
     "noUnusedParameters": true,
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true,
