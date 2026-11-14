@@ -23,7 +23,7 @@ contract FuzzAccountRegistryTest is Test {
     function testFuzz_setAccountAndRootValidity(uint256 registryLeaf, uint96 timePassed) public {
         registryLeaf = bound(registryLeaf, 1, SNARK_SCALAR_FIELD - 1);
         (uint256 epoch, uint256 oldRegistryRoot, uint256 oldNullifierRoot) = registry.currentTrees();
-        uint256 oldHash = poseidon2.hash_2(oldRegistryRoot, oldNullifierRoot);
+        uint256 oldHash = poseidon2.hash_3(epoch, oldRegistryRoot, oldNullifierRoot);
         AccountEntry memory entry = AccountEntry({
             authTreeEpoch: epoch,
             previousTreeEpoch: epoch,

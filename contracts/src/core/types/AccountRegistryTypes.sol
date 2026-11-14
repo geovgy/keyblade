@@ -17,10 +17,14 @@ struct NonceNullifierLeaf {
     uint256 leafIndex;
 }
 
-struct RegistrySignals {
-    uint256 treeNumber;
-    uint256 root;
-    uint256 nullifierRoot;
+/// @dev Public authorization values; the message hash is split into two 128-bit fields by the authorization contract.
+struct AuthInputs {
+    uint256 rootsHash;
+    bytes32 account;
+    bytes32 nullifier;
+    bool isOwner;
+    bytes20 permissionHash;
+    bytes32 messageHash;
 }
 
 struct Keystore {

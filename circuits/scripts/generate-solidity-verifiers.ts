@@ -2,12 +2,19 @@ import { Prover, type CircuitType } from "../src/prover"
 import { writeFileSync } from "fs"
 import path from "path"
 
-const CIRCUITS: CircuitType[] = ["membership"]
+const CIRCUITS: CircuitType[] = ["registry_set", "stealth_account_w_role_signature"]
+
+function getVerifierFileName(circuit: CircuitType): string {
+  if (circuit === "stealth_account_w_role_signature") {
+    return "AccountSignatureHonkVerifier.sol"
+  }
+  return "RegistrySetHonkVerifier.sol"
+}
 
 async function generateAndWriteSolidityVerifierFor(circuit: CircuitType) {
   const prover = new Prover(circuit)
   const solidityVerifier = await prover.getSolidityVerifier({ keccak: true })
-  const verifierPath = path.join(__dirname, "../circuits/", circuit, "target", circuit + "_verifier.sol")
+  const verifierPath = path.join(__dirname, "../circuits/main/", circuit, "target", getVerifierFileName(circuit))
   writeFileSync(verifierPath, solidityVerifier)
 }
 

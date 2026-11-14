@@ -74,6 +74,7 @@ fn main(
     auth_nullifier_root: Field,
     previous_registry_root: Field,
     previous_nullifier_root: Field,
+    nonce_tree_epoch: Field,
     nonce_registry_root: Field,
     nonce_nullifier_root: Field,
     eip712_domain: [u8; 32],
@@ -138,9 +139,9 @@ fn main(
     };
     let (eip712_domain_hi, eip712_domain_lo) = split_hashed_message(eip712_domain);
     RegistrySetResult {
-        auth_roots_hash: hash([auth_registry_root, auth_nullifier_root]),
-        previous_roots_hash: hash([previous_registry_root, previous_nullifier_root]),
-        nonce_roots_hash: hash([nonce_registry_root, nonce_nullifier_root]),
+        auth_roots_hash: hash([auth_tree_epoch, auth_registry_root, auth_nullifier_root]),
+        previous_roots_hash: hash([previous_tree_epoch, previous_registry_root, previous_nullifier_root]),
+        nonce_roots_hash: hash([nonce_tree_epoch, nonce_registry_root, nonce_nullifier_root]),
         registry_leaf: change.registry_leaf,
         nonce_nullifier: change.nonce_nullifier,
         update_nullifier: change.update_nullifier,

@@ -1,10 +1,10 @@
 import { Noir, type InputMap, type CompiledCircuit } from "@noir-lang/noir_js";
 import { Barretenberg, type ProofData, UltraHonkBackend } from "@aztec-foundation/bb.js";
 
-export type CircuitType = "membership";
+export type CircuitType = "registry_set" | "stealth_account_w_role_signature";
 
 function getCircuitPath(type: CircuitType): string {
-  return `../circuits/${type}/target/${type}.json`;
+  return `../circuits/main/${type}/target/${type}.json`;
 }
 
 async function getCircuit(type: CircuitType): Promise<CompiledCircuit> {

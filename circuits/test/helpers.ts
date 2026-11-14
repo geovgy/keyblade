@@ -22,6 +22,7 @@ export type Keystore = {
     is_owner: boolean;
     ecdsa_enabled: boolean;
     auth_proof_vk_hash: string;
+    permission_hash: string;
   };
 };
 
@@ -34,6 +35,7 @@ export function makeKeystore(): Keystore {
       is_owner: true,
       ecdsa_enabled: true,
       auth_proof_vk_hash: "22",
+      permission_hash: "0",
     },
   };
 }
@@ -52,6 +54,7 @@ export function registryLeaf(keystore: Keystore): bigint {
     BigInt(keystore.signer.is_owner),
     BigInt(keystore.signer.ecdsa_enabled),
     BigInt(keystore.signer.auth_proof_vk_hash),
+    BigInt(keystore.signer.permission_hash),
   ]);
 }
 
@@ -59,8 +62,8 @@ export function updateNullifier(index: bigint): bigint {
   return poseidon2Hash([SECRET, index, 1n]);
 }
 
-export function nullifierKey(index: bigint, epoch = EPOCH): bigint {
-  return poseidon2Hash([epoch, updateNullifier(index)]);
+export function nullifierKey(index: bigint): bigint {
+  return updateNullifier(index);
 }
 
 export function formatIMTProof(proof: IMTProof) {

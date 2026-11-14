@@ -53,6 +53,7 @@ async function registrationInputs(nonce = 0n) {
     auth_nullifier_root: nullifiers.root.toString(),
     previous_registry_root: "0",
     previous_nullifier_root: "0",
+    nonce_tree_epoch: EPOCH.toString(),
     nonce_registry_root: "123",
     nonce_nullifier_root: nullifiers.root.toString(),
     eip712_domain: [...hexToBytes(domain)],
@@ -102,9 +103,9 @@ async function updateInputs() {
 function expectedPublicInputs(inputs: Awaited<ReturnType<typeof registrationInputs>>, update: bigint) {
   return [
     chainId, EPOCH, EPOCH,
-    poseidon2Hash([BigInt(inputs.auth_registry_root), BigInt(inputs.auth_nullifier_root)]),
-    poseidon2Hash([BigInt(inputs.previous_registry_root), BigInt(inputs.previous_nullifier_root)]),
-    poseidon2Hash([BigInt(inputs.nonce_registry_root), BigInt(inputs.nonce_nullifier_root)]),
+    poseidon2Hash([BigInt(inputs.auth_tree_epoch), BigInt(inputs.auth_registry_root), BigInt(inputs.auth_nullifier_root)]),
+    poseidon2Hash([BigInt(inputs.previous_tree_epoch), BigInt(inputs.previous_registry_root), BigInt(inputs.previous_nullifier_root)]),
+    poseidon2Hash([BigInt(inputs.nonce_tree_epoch), BigInt(inputs.nonce_registry_root), BigInt(inputs.nonce_nullifier_root)]),
     registryLeaf(inputs.new_keystore),
     nonceNullifier(inputs.new_keystore, BigInt(inputs.nonce)),
     update,
@@ -134,6 +135,12 @@ describe("registry set circuit", () => {
   test("rejects changes to a signed keystore", async () => {
     const inputs = await registrationInputs();
     inputs.new_keystore.signer.address = "456";
+    await expect(new Noir(circuit).execute(inputs)).rejects.toThrow();
+  });
+
+  test("rejects changes to a signed permission hash", async () => {
+    const inputs = await registrationInputs();
+    inputs.new_keystore.signer.permission_hash = "1";
     await expect(new Noir(circuit).execute(inputs)).rejects.toThrow();
   });
 

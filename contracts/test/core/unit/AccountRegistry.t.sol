@@ -40,7 +40,7 @@ contract AccountRegistryTest is Test {
 
     function _rootsHash(uint256 epoch) internal view returns (uint256) {
         (uint256 registryRoot, uint256 nullifierRoot) = registry.roots(epoch);
-        return poseidon2.hash_2(registryRoot, nullifierRoot);
+        return poseidon2.hash_3(epoch, registryRoot, nullifierRoot);
     }
 
     function _entry(uint256 seed) internal view returns (AccountEntry memory) {
@@ -73,7 +73,7 @@ contract AccountRegistryTest is Test {
 
     function test_setAccountInsertsBothNullifiersAndTracksNonce() public {
         AccountEntry memory entry = _entry(1);
-        uint256 updateKey = poseidon2.hash_2(0, entry.updateNullifier);
+        uint256 updateKey = entry.updateNullifier;
         expectedNullifierTree.init(address(poseidon2), 64);
         expectedNullifierTree.insertAt(0, entry.nonceNullifier, entry.nonceNullifier);
         uint256 lowIndex = updateKey > entry.nonceNullifier ? 1 : 0;
@@ -138,7 +138,7 @@ contract AccountRegistryTest is Test {
         AccountEntry memory entry = _entry(1);
         registry.setAccount(entry, "");
         (uint256 expectedRegistryRoot, uint256 expectedNullifierRoot) = registry.roots(0);
-        uint256 updateKey = poseidon2.hash_2(0, entry.updateNullifier);
+        uint256 updateKey = entry.updateNullifier;
         uint256 updateLowIndex = updateKey > entry.nonceNullifier ? 1 : 0;
 
         // Either predecessor can be supplied independently, including sentinel index zero.
@@ -191,7 +191,7 @@ contract AccountRegistryTest is Test {
         assertEq(_rootsHash(0), rootsHash);
         assertFalse(registry.isNonceNullifierUsed(entry.nonceNullifier));
 
-        uint256 updateKey = poseidon2.hash_2(0, entry.updateNullifier);
+        uint256 updateKey = entry.updateNullifier;
         uint256 updateLowIndex = updateKey > entry.nonceNullifier ? 3 : 0;
         vm.expectRevert("Update nullifier already used");
         registry.setAccount(entry, "", 1, updateLowIndex);
@@ -281,7 +281,7 @@ contract AccountRegistryTest is Test {
         (,, Node[] memory oldNodes,, uint256 oldCount) = registry.getNullifierTree(0);
         // The old nullifier tree gains only the update; its registry stays fixed.
         assertEq(oldCount, 4);
-        assertEq(oldNodes[3].key, poseidon2.hash_2(0, entry.updateNullifier));
+        assertEq(oldNodes[3].key, entry.updateNullifier);
         (uint256 rootAfter,) = registry.roots(0);
         assertEq(rootAfter, oldRegistryRoot);
         (,, Node[] memory newNodes,, uint256 newCount) = registry.getNullifierTree(1);
@@ -317,7 +317,7 @@ contract AccountRegistryTest is Test {
         entry.updateNullifier = 201;
         registry.setAccount(entry, "");
         (,, Node[] memory nodes,,) = registry.getNullifierTree(1);
-        assertEq(nodes[3].key, poseidon2.hash_2(1, 201));
+        assertEq(nodes[3].key, 201);
     }
 
     function test_nonceCannotBeReusedAcrossEpochs() public {
