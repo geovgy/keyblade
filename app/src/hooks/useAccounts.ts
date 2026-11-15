@@ -66,6 +66,7 @@ export function useAccounts(
       config.entryPoint &&
       config.factory &&
       config.implementation &&
+      config.registryProxy &&
       config.verifier
         ? createAAService({
             chain: executionChain,
@@ -73,7 +74,7 @@ export function useAccounts(
             bundlerUrl: config.bundlerUrl,
             pimlicoUrl: config.pimlicoUrl,
             entryPoint: config.entryPoint,
-            registry: scope.registry as Address,
+            registryProxy: config.registryProxy,
             sourceChainId: BigInt(scope.chainId),
             factory: config.factory,
             implementation: config.implementation,

@@ -421,7 +421,7 @@ function fixture(configOverrides: Partial<AAServiceConfig> = {}) {
     bundlerUrl: `${base}/bundler`,
     pimlicoUrl: `${base}/pimlico`,
     entryPoint: ENTRY_POINT,
-    registry: REGISTRY,
+    registryProxy: REGISTRY,
     sourceChainId: SOURCE_CHAIN,
     factory: FACTORY,
     implementation: IMPLEMENTATION,
@@ -720,6 +720,23 @@ test("real service finalizes fees and gas before final wallet authorization and 
   );
   expect(rpcCalls(f, "pm_getPaymasterStubData")).toHaveLength(0);
 });
+
+for (const deployed of [false, true]) {
+  test(`execution metadata uses the registry proxy for ${deployed ? "deployed" : "counterfactual"} accounts`, async () => {
+    const proxy = address(8);
+    const f = fixture({ registryProxy: proxy });
+    const r = await record(f);
+    f.state.deployed = deployed;
+    f.state.metadataRegistry = proxy;
+    const prepared = await f.service.prepare(request(f, r).input);
+    expect(prepared.operation.sender).toBe(r.aaAddress);
+    expect(r.sourceChainId).toBe(SOURCE_CHAIN.toString());
+
+    // The original RollupX address must not pass as the execution-chain proxy.
+    f.state.metadataRegistry = REGISTRY;
+    await expect(f.service.prepare(request(f, r).input)).rejects.toThrow("Account metadata mismatch");
+  });
+}
 
 test("deployed accounts omit factory fields and validate initialized owner and source metadata", async () => {
   const f = fixture(),

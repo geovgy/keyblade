@@ -378,7 +378,7 @@ test("browser-client proofs register a keystore and deploy/transact a counterfac
       bundlerUrl: server.url.toString(),
       pimlicoUrl: pimlico.url.toString(),
       entryPoint: entryPoint08Address,
-      registry,
+      registryProxy: registry,
       sourceChainId: 31337n,
       factory,
       implementation,

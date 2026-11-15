@@ -2,7 +2,7 @@
 
 Import `createAAService(config, optionalClients)` from `aa.ts`. The service uses a viem public client for execution-chain reads, a viem bundler client for the existing custom EEZ bundler, and `permissionless/clients/pimlico` for fees and optional sponsorship.
 
-`AAServiceConfig` contains `chain`, `rpcUrl`, `bundlerUrl`, `pimlicoUrl`, `entryPoint`, `registry`, `sourceChainId`, `factory`, `implementation`, `verifier`, and optional `verificationGasFloor`. Use the execution-chain EEZ authorization proxy for `verifier`. Set `registry` and `sourceChainId` to the RollupX registry metadata stored by AccountV08.
+`AAServiceConfig` contains `chain`, `rpcUrl`, `bundlerUrl`, `pimlicoUrl`, `entryPoint`, `registryProxy`, `sourceChainId`, `factory`, `implementation`, `verifier`, and optional `verificationGasFloor`. Use the execution-chain EEZ authorization proxy for `verifier` and registry proxy for `registryProxy`. In the local demo, `registryProxy` is the direct registry address. Set `sourceChainId` to the RollupX EVM chain ID stored by AccountV08; registry reads and recovery still use the original RollupX registry address.
 
 `service.createRecord(keystoreAccount, factoryNonce = 0n)` samples a nonzero field blinding, calculates the blinded account owner, and reads the factory's counterfactual address. Save the returned JSON-safe `AARecord` before using it. Creating a record makes no deployment transaction. The first UserOperation includes the factory and `createAccount` calldata; later operations omit them after the account has code.
 

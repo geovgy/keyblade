@@ -30,13 +30,17 @@ function positiveBigint(key: string): bigint | undefined {
   const parsed = BigInt(value);
   return parsed > 0n && parsed < 1n << 128n ? parsed : undefined;
 }
+const localDemo = env.VITE_LOCAL_DEMO === "true";
 export const config = {
-  localDemo: env.VITE_LOCAL_DEMO === "true",
+  localDemo,
   rollupChainId: chainId("VITE_ROLLUPX_CHAIN_ID"),
   executionChainId: chainId("VITE_EXECUTION_CHAIN_ID"),
   rollupRpc: endpoint("VITE_ROLLUPX_RPC_URL", true),
   executionRpc: endpoint("VITE_EXECUTION_RPC_URL", true),
   registry: address("VITE_REGISTRY_ADDRESS"),
+  registryProxy: localDemo
+    ? address("VITE_REGISTRY_ADDRESS")
+    : address("VITE_REGISTRY_PROXY_ADDRESS"),
   factory: address("VITE_FACTORY_ADDRESS"),
   implementation: address("VITE_IMPLEMENTATION_ADDRESS"),
   entryPoint: address("VITE_ENTRYPOINT_ADDRESS"),

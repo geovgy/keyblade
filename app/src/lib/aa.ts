@@ -188,7 +188,8 @@ export type AAServiceConfig = {
   bundlerUrl: string;
   pimlicoUrl: string;
   entryPoint: Address;
-  registry: Address;
+  /** Registry target on the execution chain: EEZ proxy, or direct registry locally. */
+  registryProxy: Address;
   sourceChainId: bigint;
   factory: Address;
   implementation: Address;
@@ -422,7 +423,7 @@ export function createAAService(
     if (
       !sameAddress(ep, config.entryPoint) ||
       !sameAddress(verifier, config.verifier) ||
-      !sameAddress(registry[0], config.registry) ||
+      !sameAddress(registry[0], config.registryProxy) ||
       (deployed && registry[1] !== config.sourceChainId)
     )
       throw new Error("Account metadata mismatch");
