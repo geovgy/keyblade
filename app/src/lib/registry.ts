@@ -54,6 +54,9 @@ export function formatIMTProof(p: IMTProof) {
       .concat(Array(64 - p.siblings.length).fill("0")),
   };
 }
+export function registryRoot(tree: LeanIMT<bigint>) {
+  return tree.root ?? 0n;
+}
 export class RegistryState {
   private epochs = new Map<
     string,
@@ -132,7 +135,19 @@ export class RegistryState {
     const proof = tree.registry.generateProof(index);
     if (proof.siblings.length > 32)
       throw new Error("Registry tree exceeds circuit depth");
-    if (proof.index !== index) throw new UnsupportedWitnessError();
+    // Restore absent siblings at their actual levels. LeanIMT.generateProof
+    // compresses these levels and its index is not the registry event index.
+    const siblings: string[] = [];
+    let cursor = 0;
+    let position = index;
+    let width = tree.registry.size;
+    for (let level = 0; level < 32; level++) {
+      const sibling = position % 2 === 0 ? position + 1 : position - 1;
+      siblings.push(sibling < width ? String(proof.siblings[cursor++]) : "0");
+      position = Math.floor(position / 2);
+      width = Math.ceil(width / 2);
+    }
+    if (cursor !== proof.siblings.length) throw new Error("Invalid registry proof shape");
     const key = updateNullifier(secret, record.leafIndex);
     if (tree.nullifiers.nodes.some((node) => node.key === key))
       throw new Error("Leaf has been revoked");
@@ -141,23 +156,12 @@ export class RegistryState {
     return {
       keystore: record.keystore,
       leaf_index: record.leafIndex,
-      registry_siblings: proof.siblings
-        .map(String)
-        .concat(Array(32 - proof.siblings.length).fill("0")),
+      registry_size: String(tree.registry.size),
+      registry_siblings: siblings,
       nullifier_proof: formatIMTProof(exclusion),
     };
   }
 }
-export class UnsupportedWitnessError extends Error {
-  readonly retryable = true;
-  constructor() {
-    super(
-      "This registry leaf has an unsupported compact path (compressed path index differs from raw index). Refresh after registry growth and retry.",
-    );
-    this.name = "UnsupportedWitnessError";
-  }
-}
-
 export const registryAbi = parseAbi([
   "event AccountSet(uint256 indexed epoch,uint256 indexed registryIndex,uint256 indexed registryLeaf,uint256 previousTreeEpoch,uint256 updateNullifier,uint256 nonceNullifier)",
   "function currentEpoch() view returns (uint256)",
@@ -306,7 +310,7 @@ export async function buildAuthorizationInputs(
   const trees = snapshot.state.epoch(leaf.epoch);
   return {
     auth_tree_epoch: leaf.epoch,
-    auth_registry_root: String(trees.registry.root ?? 0n),
+    auth_registry_root: String(registryRoot(trees.registry)),
     auth_nullifier_root: String(trees.nullifiers.root),
     hashed_message: [...hexToBytes(digest)],
     blinding,
@@ -332,6 +336,7 @@ export async function prepareAuthorization(options: AuthorizationOptions) {
   }
 }
 export type RegistryChangeOptions = {
+  onProgress?: (stage: string) => void;
   snapshot: RegistrySnapshot;
   identity: KeystoreIdentity;
   signer: SignerConfig;
@@ -400,10 +405,10 @@ export async function buildRegistryChangeInputs(
   // Validate membership and revocation before asking the wallet to sign.
   const ownerInput = owner
     ? snapshot.state.witness(owner, identity.nullifyingSecret)
-    : emptyInput(circuit, "owner");
+    : emptyInput(circuit, "owner") as ReturnType<RegistryState["witness"]>;
   const previousInput = previous
     ? snapshot.state.witness(previous, identity.nullifyingSecret)
-    : emptyInput(circuit, "previous");
+    : emptyInput(circuit, "previous") as ReturnType<RegistryState["witness"]>;
   const data = configTypedData(
     snapshot,
     keystore,
@@ -418,20 +423,20 @@ export async function buildRegistryChangeInputs(
     chain_id: String(snapshot.chainId),
     auth_tree_epoch: String(authEpoch),
     previous_tree_epoch: String(previousEpoch),
-    auth_registry_root: String(auth.registry.root ?? 0n),
+    auth_registry_root: String(registryRoot(auth.registry)),
     auth_nullifier_root: String(auth.nullifiers.root),
-    previous_registry_root: String(prior.registry.root ?? 0n),
+    previous_registry_root: String(registryRoot(prior.registry)),
     previous_nullifier_root: String(prior.nullifiers.root),
     nonce_tree_epoch: String(nonceEpoch),
-    nonce_registry_root: String(nonceTrees.registry.root ?? 0n),
+    nonce_registry_root: String(registryRoot(nonceTrees.registry)),
     nonce_nullifier_root: String(nonceTrees.nullifiers.root),
     eip712_domain: [...hexToBytes(domain)],
     is_registering: !previous,
     new_keystore: keystore,
     nullifying_secret: identity.nullifyingSecret,
     nonce: String(nonce),
-    owner: ownerInput,
-    previous: previousInput,
+    owner: { ...ownerInput, registry_size: String(auth.registry.size) },
+    previous: { ...previousInput, registry_size: String(prior.registry.size) },
     previous_nonce_proof:
       previousNonceProof ?? emptyInput(circuit, "previous_nonce_proof"),
     signature: await signatureWitness(
@@ -447,11 +452,11 @@ export async function buildRegistryChangeInputs(
     BigInt(snapshot.chainId),
     authEpoch,
     previousEpoch,
-    hash([authEpoch, auth.registry.root ?? 0n, auth.nullifiers.root]),
-    hash([previousEpoch, prior.registry.root ?? 0n, prior.nullifiers.root]),
+    hash([authEpoch, registryRoot(auth.registry), auth.nullifiers.root]),
+    hash([previousEpoch, registryRoot(prior.registry), prior.nullifiers.root]),
     hash([
       nonceEpoch,
-      nonceTrees.registry.root ?? 0n,
+      registryRoot(nonceTrees.registry),
       nonceTrees.nullifiers.root,
     ]),
     registryLeaf(keystore),
@@ -473,7 +478,7 @@ export async function buildRegistryChangeInputs(
   return { inputs, keystore, nonce: String(nonce), expectedPublicInputs };
 }
 export async function prepareRegistryChange(options: RegistryChangeOptions) {
-  const prover = new Prover("registry_set");
+  const prover = new Prover("registry_set", undefined, options.onProgress);
   try {
     await prover.init();
     const built = await buildRegistryChangeInputs(options, prover.circuit);

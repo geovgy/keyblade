@@ -31,6 +31,8 @@ interface IAccountRegistry {
 
     function rootsEpoch(uint256 rootsHash) external view returns (uint256);
 
+    function rootsRegistrySize(uint256 rootsHash) external view returns (uint256);
+
     function isNonceNullifierUsed(uint256 nonceNullifier) external view returns (bool);
 
     function isValidRootsHash(uint256 rootsHash) external view returns (bool);

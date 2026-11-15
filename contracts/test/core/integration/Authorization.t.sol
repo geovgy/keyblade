@@ -128,6 +128,40 @@ contract AuthorizationTest is BaseERC4337V08Test {
         _checkOwner("owner");
     }
 
+    function test_realProofBindsRegistrySizeSeparatelyFromRawRoot() public {
+        Fixture memory f = _fixture("owner");
+        _register(f);
+        assertEq(registry.rootsRegistrySize(f.auth.rootsHash), 1);
+        assertTrue(authorization.verifyAuth(f.auth, f.proof));
+        vm.mockCall(
+            address(registry), abi.encodeCall(IAccountRegistry.rootsRegistrySize, (f.auth.rootsHash)), abi.encode(2)
+        );
+        assertFalse(authorization.verifyAuth(f.auth, f.proof));
+    }
+
+    function test_realProofUsesSizeAtHistoricalRootsAfterTreeGrowth() public {
+        Fixture memory f = _fixture("owner");
+        _register(f);
+        registry.setAccount(
+            AccountEntry({
+                authTreeEpoch: 0,
+                previousTreeEpoch: 0,
+                authRootsHash: f.auth.rootsHash,
+                previousRootsHash: f.auth.rootsHash,
+                nonceRootsHash: f.auth.rootsHash,
+                registryLeaf: 999,
+                nonceNullifier: 102,
+                updateNullifier: 202
+            }), ""
+        );
+        (uint256 root, uint256 nullifierRoot) = registry.roots(0);
+        assertEq(registry.rootsRegistrySize(poseidon2.hash_3(0, root, nullifierRoot)), 2);
+        assertEq(registry.rootsRegistrySize(f.auth.rootsHash), 1);
+        assertTrue(authorization.verifyAuth(f.auth, f.proof));
+        vm.warp(vm.getBlockTimestamp() + registry.ROOT_VALIDITY_DURATION() + 1);
+        assertFalse(authorization.verifyAuth(f.auth, f.proof));
+    }
+
     function test_realProofForBlindedOwner() public {
         _checkOwner("blinded-owner");
     }

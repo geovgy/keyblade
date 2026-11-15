@@ -39,3 +39,5 @@ circuits/circuits/**/out
 
 # Generated browser circuit artifacts
 app/public/circuits/
+contracts/broadcast/
+contracts/cache/

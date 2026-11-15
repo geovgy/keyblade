@@ -15,7 +15,8 @@ function endpoint(key: string, relative = false): string | undefined {
   const value = env[key]?.trim();
   if (!value) return undefined;
   if (relative && value.startsWith("/") && !value.startsWith("//"))
-    return value;
+    return new URL(value, globalThis.location?.origin ?? "http://localhost")
+      .href;
   try {
     const url = new URL(value);
     return ["http:", "https:"].includes(url.protocol) ? value : undefined;
@@ -30,10 +31,11 @@ function positiveBigint(key: string): bigint | undefined {
   return parsed > 0n && parsed < 1n << 128n ? parsed : undefined;
 }
 export const config = {
+  localDemo: env.VITE_LOCAL_DEMO === "true",
   rollupChainId: chainId("VITE_ROLLUPX_CHAIN_ID"),
   executionChainId: chainId("VITE_EXECUTION_CHAIN_ID"),
-  rollupRpc: endpoint("VITE_ROLLUPX_RPC_URL"),
-  executionRpc: endpoint("VITE_EXECUTION_RPC_URL"),
+  rollupRpc: endpoint("VITE_ROLLUPX_RPC_URL", true),
+  executionRpc: endpoint("VITE_EXECUTION_RPC_URL", true),
   registry: address("VITE_REGISTRY_ADDRESS"),
   factory: address("VITE_FACTORY_ADDRESS"),
   implementation: address("VITE_IMPLEMENTATION_ADDRESS"),
@@ -41,9 +43,10 @@ export const config = {
   verifier: address("VITE_AUTHORIZATION_PROXY_ADDRESS"),
   verificationGasFloor: positiveBigint("VITE_VERIFICATION_GAS_FLOOR"),
   bundlerUrl: endpoint("VITE_BUNDLER_URL", true),
-  pimlicoUrl: endpoint("VITE_PIMLICO_URL"),
+  pimlicoUrl: endpoint("VITE_PIMLICO_URL", true),
   walletConnectProjectId: env.VITE_WALLETCONNECT_PROJECT_ID as
-    string | undefined,
+    | string
+    | undefined,
   deploymentStartBlock: /^\d+$/.test(env.VITE_DEPLOYMENT_START_BLOCK ?? "")
     ? BigInt(env.VITE_DEPLOYMENT_START_BLOCK)
     : undefined,
@@ -56,8 +59,18 @@ export const missingConfig = Object.entries(config)
   )
   .map(([key]) => key);
 
-if (config.executionChainId && config.executionChainId === config.rollupChainId)
+if (
+  config.executionChainId &&
+  config.executionChainId === config.rollupChainId &&
+  !(config.localDemo && config.executionChainId === 31337)
+)
   missingConfig.push("distinct RollupX and execution chain IDs");
+
+if (
+  config.localDemo &&
+  (config.executionChainId !== 31337 || config.rollupChainId !== 31337)
+)
+  missingConfig.push("local demo requires chain 31337");
 
 if (
   env.VITE_VERIFICATION_GAS_FLOOR?.trim() &&

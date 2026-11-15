@@ -2,7 +2,7 @@ use indexed_merkle_tree::IMTProof;
 use shared::{
     get_account_address,
     hash,
-    merkle::assert_merkle_leaf_membership,
+    merkle::assert_lean_merkle_leaf_membership,
     proofs::RecursiveInnerProof,
     types::{EthereumAddress, NullifyingPublicKey, NullifyingSecret},
 };
@@ -24,6 +24,7 @@ pub struct Keystore {
 pub struct KeystoreProof<let R: u32, let N: u32> {
     pub keystore: Keystore,
     pub leaf_index: Field,
+    pub registry_size: Field,
     pub registry_siblings: [Field; R],
     pub nullifier_proof: IMTProof<N>,
 }
@@ -69,10 +70,11 @@ impl<let R: u32, let N: u32> KeystoreProof<R, N> {
         nullifying_secret: NullifyingSecret,
     ) {
         self.keystore.assert_nullifying_secret(nullifying_secret);
-        assert_merkle_leaf_membership(
+        assert_lean_merkle_leaf_membership(
             registry_root,
             self.keystore.get_registry_leaf(),
             self.leaf_index,
+            self.registry_size,
             self.registry_siblings,
         );
         assert(self.nullifier_proof.root == nullifier_root, "nullifier root mismatch");

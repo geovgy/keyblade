@@ -4,7 +4,7 @@
   "scripts": {
     "build": "set -e; for f in circuits/main/*; do if [ -d \"$f\" ]; then (cd \"$f\" && nargo compile); fi; done",
     "export-app": "mkdir -p ../app/artifacts/circuits && for f in circuits/main/*; do if [ -d \"$f\" ]; then (cd \"$f\" && cp ./target/$(basename \"$f\").json ../../../app/artifacts/circuits/$(basename \"$f\").json); fi; done",
-    "export-contracts": "mkdir -p ../contracts/src/verifiers && bun run scripts/generate-solidity-verifiers.ts && for f in circuits/main/*; do if [ -d \"$f\" ]; then (cd \"$f\" && cp ./target/$(basename \"$f\")_verifier.sol ../../../../contracts/src/verifiers/$(basename \"$f\")_verifier.sol); fi; done"
+    "export-contracts": "bun run build && bun run scripts/generate-solidity-verifiers.ts"
   },
   "dependencies": {
     "@aztec-foundation/bb.js": "6.0.0",

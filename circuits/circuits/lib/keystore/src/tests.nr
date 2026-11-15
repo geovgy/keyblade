@@ -45,6 +45,7 @@ fn membership(nullifier_proof: IMTProof<3>) -> KeystoreProof<3, 3> {
     KeystoreProof {
         keystore: keystore(),
         leaf_index: 1,
+        registry_size: 2,
         registry_siblings: [1234, 0, 0],
         nullifier_proof,
     }
@@ -82,19 +83,13 @@ fn signature_fixture() -> (ECRecoverSig, [u8; 32]) {
 #[test]
 fn bootstrap_registration() {
     let (signature, message) = signature_fixture();
+    signature.verify_signature(keystore().eth_address, message);
     let change = register_keystore(
         keystore(),
         SECRET,
         0,
-        EPOCH,
         0,
-        0,
-        0,
-        membership(empty_nullifier_tree()),
-        IMTProof::zero(),
-        message,
-        Option::some(signature),
-        Option::none(),
+        IMTProof::new(0, 0, 0, 0, 0, 0, [0; 3]),
     );
     assert(change.registry_leaf == keystore().get_registry_leaf());
     assert(change.nonce_nullifier == get_nonce_nullifier(SECRET, ETH_ADDRESS, 0));
@@ -109,19 +104,23 @@ fn later_registration_checks_nonce_and_active_owner() {
     );
     let owner = owner_with_nonce_tree(nonce_proof);
     let (signature, message) = signature_fixture();
+    authorize_owner(
+        keystore(),
+        owner,
+        registry_root(),
+        nonce_proof.root,
+        EPOCH,
+        SECRET,
+        message,
+        Option::some(signature),
+        Option::none(),
+    );
     let change = register_keystore(
         keystore(),
         SECRET,
         1,
-        EPOCH,
-        registry_root(),
         nonce_proof.root,
-        nonce_proof.root,
-        owner,
         nonce_proof,
-        message,
-        Option::some(signature),
-        Option::none(),
     );
     assert(change.nonce_nullifier == get_nonce_nullifier(SECRET, ETH_ADDRESS, 1));
     assert(change.update_nullifier == get_registration_update_nullifier(SECRET, ETH_ADDRESS, 1));
@@ -133,19 +132,23 @@ fn previous_nonce_and_owner_can_be_in_different_nullifier_trees() {
     let nonce_proof = tail_proof(key, key);
     let owner = membership(empty_nullifier_tree());
     let (signature, message) = signature_fixture();
+    authorize_owner(
+        keystore(),
+        owner,
+        registry_root(),
+        owner.nullifier_proof.root,
+        EPOCH,
+        SECRET,
+        message,
+        Option::some(signature),
+        Option::none(),
+    );
     let change = register_keystore(
         keystore(),
         SECRET,
         1,
-        EPOCH,
-        registry_root(),
-        owner.nullifier_proof.root,
         nonce_proof.root,
-        owner,
         nonce_proof,
-        message,
-        Option::some(signature),
-        Option::none(),
     );
     assert(change.nonce_nullifier == get_nonce_nullifier(SECRET, ETH_ADDRESS, 1));
 }
@@ -182,6 +185,17 @@ fn update_returns_the_raw_nullifier_for_the_replaced_leaf() {
     replacement.signer.is_owner = false;
     replacement.signer.ecdsa_enabled = false;
     replacement.signer.auth_proof_vk_hash = 789;
+    authorize_owner(
+        replacement,
+        owner,
+        registry_root(),
+        nonce_proof.root,
+        EPOCH,
+        SECRET,
+        message,
+        Option::some(signature),
+        Option::none(),
+    );
     let change = update_keystore(
         replacement,
         SECRET,
@@ -190,15 +204,8 @@ fn update_returns_the_raw_nullifier_for_the_replaced_leaf() {
         registry_root(),
         nonce_proof.root,
         owner,
-        EPOCH,
-        registry_root(),
         nonce_proof.root,
-        nonce_proof.root,
-        owner,
         nonce_proof,
-        message,
-        Option::some(signature),
-        Option::none(),
     );
     assert(change.registry_leaf == replacement.get_registry_leaf());
     assert(change.nonce_nullifier == get_nonce_nullifier(SECRET, ETH_ADDRESS, 1));
@@ -259,14 +266,14 @@ fn cannot_choose_another_nullifier_root() {
     proof.verify_active(registry_root(), proof.nullifier_proof.root + 1, EPOCH, SECRET);
 }
 
-#[test(should_fail_with = "Merkle leaf index exceeds path depth")]
+#[test(should_fail_with = "Registry index out of range")]
 fn cannot_alias_a_leaf_index_to_evade_revocation() {
     let mut proof = membership(empty_nullifier_tree());
     proof.leaf_index = 3;
     proof.verify_active(registry_root(), proof.nullifier_proof.root, EPOCH, SECRET);
 }
 
-#[test(should_fail_with = "Merkle leaf index exceeds u32")]
+#[test(should_fail_with = "Registry index out of range")]
 fn cannot_truncate_a_leaf_index_to_evade_revocation() {
     let mut proof = membership(empty_nullifier_tree());
     proof.leaf_index += 0x100000000;

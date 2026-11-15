@@ -42,6 +42,7 @@ async function registrationInputs(nonce = 0n) {
   const owner = {
     keystore,
     leaf_index: "0",
+    registry_size: "1",
     registry_siblings: Array(REGISTRY_DEPTH).fill("0"),
     nullifier_proof: formatIMTProof(nullifiers.generateExclusionProof(nullifierKey(0n))!),
   };
@@ -88,11 +89,13 @@ async function updateInputs() {
     previous_nullifier_root: nullifiers.root.toString(),
     owner: {
       ...inputs.owner,
+      registry_size: "2",
       registry_siblings: [targetLeaf.toString(), ...Array(REGISTRY_DEPTH - 1).fill("0")],
     },
     previous: {
       keystore: target,
       leaf_index: "1",
+      registry_size: "2",
       registry_siblings: [ownerLeaf.toString(), ...Array(REGISTRY_DEPTH - 1).fill("0")],
       nullifier_proof: formatIMTProof(nullifiers.generateExclusionProof(nullifierKey(1n))!),
     },

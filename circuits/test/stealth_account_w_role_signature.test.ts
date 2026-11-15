@@ -34,6 +34,7 @@ async function authorizationInputs(blinding = 0n) {
     authorization: {
       keystore,
       leaf_index: "0",
+      registry_size: "1",
       registry_siblings: Array(REGISTRY_DEPTH).fill("0"),
       nullifier_proof: formatIMTProof(nullifiers.generateExclusionProof(nullifierKey(0n))!),
     },
@@ -56,6 +57,7 @@ describe("stealth account with role signature circuit", () => {
         BigInt(inputs.authorization.keystore.signer.permission_hash),
         messageHi,
         messageLo,
+        BigInt(inputs.authorization.registry_size),
       ].map(fieldHex));
     }, { timeout: 600_000 });
   }

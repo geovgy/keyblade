@@ -23,6 +23,7 @@ import {
 import {
   prepareAuthorization,
   loadRegistry,
+  registryRoot,
   type RegistrySnapshot,
 } from "../lib/registry";
 import {
@@ -147,7 +148,7 @@ export function useAccounts(
     const trees = fresh.state.epoch(input.leaf.epoch);
     const rootsHash = hash([
       input.leaf.epoch,
-      trees.registry.root ?? 0n,
+      registryRoot(trees.registry),
       trees.nullifiers.root,
     ]);
     return {

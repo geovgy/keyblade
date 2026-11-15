@@ -10,7 +10,7 @@ import { createIdentity, type KeystoreIdentity } from "./keystore";
 import { config } from "./config";
 export const rollupChain = defineChain({
   id: config.rollupChainId ?? 31337,
-  name: "RollupX",
+  name: config.localDemo ? "Keystore Local" : "RollupX",
   nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
   rpcUrls: { default: { http: [config.rollupRpc ?? "http://localhost:8545"] } },
 });
@@ -23,7 +23,7 @@ export const executionChain = defineChain({
   },
 });
 export const walletConfig = createConfig({
-  chains: [rollupChain, executionChain],
+  chains: config.localDemo ? [rollupChain] : [rollupChain, executionChain],
   connectors: [
     injected(),
     ...(config.walletConnectProjectId

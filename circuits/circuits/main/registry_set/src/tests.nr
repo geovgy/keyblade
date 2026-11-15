@@ -200,6 +200,7 @@ fn signed_later_registration_uses_an_existing_owner() {
     let owner = KeystoreProof {
         keystore: fixture_keystore(),
         leaf_index: 0,
+        registry_size: 1,
         registry_siblings: [0; REGISTRY_TREE_DEPTH],
         nullifier_proof: exclusion_proof(0),
     };
@@ -239,6 +240,7 @@ fn signed_update_nullifies_target_leaf_instead_of_owner_leaf() {
     let owner = KeystoreProof {
         keystore: fixture_keystore(),
         leaf_index: 0,
+        registry_size: 2,
         registry_siblings: owner_siblings,
         nullifier_proof: exclusion_proof(0),
     };
@@ -247,12 +249,11 @@ fn signed_update_nullifies_target_leaf_instead_of_owner_leaf() {
     let previous = KeystoreProof {
         keystore: target,
         leaf_index: 1,
+        registry_size: 2,
         registry_siblings: target_siblings,
         nullifier_proof: exclusion_proof(1),
     };
-    let root = hash(
-        [owner.keystore.get_registry_leaf(), target.get_registry_leaf()],
-    );
+    let root = hash([owner.keystore.get_registry_leaf(), target.get_registry_leaf()]);
     let result = main(
         1,
         7,
@@ -287,6 +288,7 @@ fn signed_later_registration_rejects_non_owner_authorization() {
     let owner = KeystoreProof {
         keystore: config,
         leaf_index: 0,
+        registry_size: 1,
         registry_siblings: [0; REGISTRY_TREE_DEPTH],
         nullifier_proof: exclusion_proof(0),
     };
@@ -312,4 +314,39 @@ fn signed_later_registration_rejects_non_owner_authorization() {
         Option::some(next_change_signature(true)),
         Option::none(),
     );
+}
+
+fn unauthorized_update(nonce: Field) {
+    let _ = main(
+        1,
+        7,
+        7,
+        0,
+        0,
+        0,
+        0,
+        7,
+        0,
+        0,
+        [0; 32],
+        false,
+        fixture_keystore(),
+        42,
+        nonce,
+        std::mem::zeroed(),
+        std::mem::zeroed(),
+        std::mem::zeroed(),
+        Option::none(),
+        Option::none(),
+    );
+}
+
+#[test(should_fail_with = "updates require a previous nonce")]
+fn update_cannot_use_the_bootstrap_authorization_branch() {
+    unauthorized_update(0);
+}
+
+#[test(should_fail_with = "signer must be an owner")]
+fn update_requires_owner_authorization_before_changing_the_leaf() {
+    unauthorized_update(1);
 }

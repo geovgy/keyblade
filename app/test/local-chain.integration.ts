@@ -24,6 +24,7 @@ import {
 } from "../src/lib/keystore";
 import {
   loadRegistry,
+  registryRoot,
   prepareAuthorization,
   prepareRegistryChange,
   registryAbi,
@@ -321,7 +322,7 @@ test("browser-client proofs register a keystore and deploy/transact a counterfac
     const trees = registered.state.epoch(leaf.epoch);
     const rootsHash = hash([
       leaf.epoch,
-      trees.registry.root ?? 0n,
+      registryRoot(trees.registry),
       trees.nullifiers.root,
     ]);
     const cfg = loadConfig({

@@ -1,6 +1,9 @@
 import { useState } from "react";
+import { useAccount } from "wagmi";
+import { ArrowUpRight, Check, ChevronRight, Copy, Plus, ShieldCheck, Wallet } from "lucide-react";
 import { errorText } from "../lib/errors";
-import { isAddress, parseEther, type Address, type Hex } from "viem";
+import { isAddress, parseEther, toHex, type Address, type Hex } from "viem";
+import { config } from "../lib/config";
 import type { KeystoreIdentity } from "../lib/keystore";
 import type { RecoveryScope } from "../lib/storage";
 import type { RegistrySnapshot } from "../lib/registry";
@@ -10,16 +13,18 @@ import { useAccounts } from "../hooks/useAccounts";
 import { Button } from "./button";
 import { Input } from "./input";
 import { Card } from "./card";
-export function AccountsPanel({
-  scope,
-  identity,
-  snapshot,
-}: {
+
+const shortAddress = (address: string) => `${address.slice(0, 8)}…${address.slice(-6)}`;
+const signerAddress = (address: string) => toHex(BigInt(address), { size: 20 });
+const validBytes = (value: string) => /^0x([\da-f]{2})*$/i.test(value);
+
+export function AccountsPanel({ scope, identity, snapshot }: {
   scope: RecoveryScope;
   identity: KeystoreIdentity;
   snapshot?: RegistrySnapshot;
 }) {
   const accounts = useAccounts(scope, identity, snapshot);
+  const { address: connected } = useAccount();
   const [accountId, setAccountId] = useState("");
   const [leafId, setLeafId] = useState("");
   const [target, setTarget] = useState("");
@@ -27,184 +32,148 @@ export function AccountsPanel({
   const [data, setData] = useState("0x");
   const [permission, setPermission] = useState("0x");
   const [sponsor, setSponsor] = useState(false);
-  const record = accounts.accounts.find((a) => a.id === accountId);
+  const [stageAccountId, setStageAccountId] = useState("");
+  const [copied, setCopied] = useState("");
+  const [copyError, setCopyError] = useState("");
+  const record = accounts.accounts.find(a => a.id === accountId) ?? accounts.accounts[0];
   const witnesses = inspectWitnesses(
     snapshot,
-    readRecovery(scope).leaves.filter((l) => l.keystore.signer.ecdsa_enabled),
+    readRecovery(scope).leaves.filter(l => l.keystore.signer.ecdsa_enabled),
     identity.nullifyingSecret,
   );
   const leaves = witnesses.usable;
-  const pendingForSender = record
-    ? accounts.pending.find(
-        (p) =>
-          p.operation.sender.toLowerCase() === record.aaAddress.toLowerCase(),
-      )
-    : undefined;
-  const leaf = leaves.find((l) => `${l.epoch}:${l.leafIndex}` === leafId);
-  const busy =
-    accounts.execute.isPending ||
-    accounts.retry.isPending ||
-    accounts.refresh.isPending;
+  const leaf = leaves.find(l => `${l.epoch}:${l.leafIndex}` === leafId) ??
+    leaves.find(l => connected && BigInt(l.keystore.signer.address) === BigInt(connected)) ?? leaves[0];
+  const selectedLeafId = leaf ? `${leaf.epoch}:${leaf.leafIndex}` : "";
+  const pending = record ? accounts.pending.filter(p =>
+    p.operation.sender.toLowerCase() === record.aaAddress.toLowerCase()) : [];
+  const busy = accounts.execute.isPending || accounts.retry.isPending || accounts.refresh.isPending;
+  const matchingWallet = !!leaf && !!connected && BigInt(leaf.keystore.signer.address) === BigInt(connected);
   let valid = false;
   try {
-    valid =
-      !!record &&
-      !!leaf &&
-      isAddress(target) &&
-      parseEther(value) >= 0n &&
-      /^0x([\da-f]{2})*$/i.test(data) &&
-      /^0x([\da-f]{2})*$/i.test(permission);
-  } catch {
-    valid = false;
+    valid = !!record && !!leaf && matchingWallet && isAddress(target) &&
+      parseEther(value) >= 0n && validBytes(data) && validBytes(permission);
+  } catch { /* Invalid form values keep submission disabled. */ }
+  function selectAccount(id: string) {
+    setAccountId(id);
+    setTarget(""); setValue("0"); setData("0x"); setPermission("0x");
+    setSponsor(false); setCopyError("");
+    accounts.execute.reset(); accounts.retry.reset(); accounts.refresh.reset();
   }
+  const error = accounts.create.error ?? accounts.execute.error ?? accounts.retry.error ?? accounts.refresh.error;
+
   return (
-    <Card className="stack">
-      <div>
-        <div className="eyebrow">03 / Execution</div>
-        <h2>Stealth accounts</h2>
-        <p>
-          Save a counterfactual account locally before its first UserOperation
-          deploys it. Each operation requires two wallet signatures and browser
-          proofs.
-        </p>
+    <Card className="accounts-workspace">
+      <div className="accounts-heading">
+        <div>
+          <div className="eyebrow">03 / Execution</div>
+          <h2>Stealth accounts</h2>
+          <p>Choose an account. Build and send a transaction.</p>
+        </div>
+        <span className="account-count">{accounts.accounts.length} saved</span>
       </div>
-      <Button
-        disabled={accounts.create.isPending}
-        onClick={() => accounts.create.mutate()}
-      >
-        {accounts.create.isPending ? "Calculating…" : "Save new account"}
-      </Button>
-      <label>
-        Account
-        <select
-          value={accountId}
-          onChange={(e) => setAccountId(e.target.value)}
-        >
-          <option value="">Select saved account</option>
-          {accounts.accounts.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.aaAddress}
-            </option>
-          ))}
-        </select>
-      </label>
-      {!leaves.length &&
-        witnesses.unsupportedReasons.map((reason) => (
-          <div role="alert" className="notice" key={reason}>
-            {reason}
+      <div className="accounts-layout">
+        <aside className="accounts-sidebar" aria-label="Stealth accounts">
+          <div className="accounts-sidebar-heading">
+            <span>Your accounts</span>
+            <span>{String(accounts.accounts.length).padStart(2, "0")}</span>
           </div>
-        ))}
-      {pendingForSender && (
-        <div role="status" className="notice">
-          This account has a pending operation. Retry it below, or refresh its
-          proof for the same transaction and nonce.
-        </div>
-      )}
-      <label>
-        Authorization leaf
-        <select value={leafId} onChange={(e) => setLeafId(e.target.value)}>
-          <option value="">Select active ECDSA signer</option>
-          {leaves.map((l) => (
-            <option
-              key={`${l.epoch}:${l.leafIndex}`}
-              value={`${l.epoch}:${l.leafIndex}`}
-            >
-              Epoch {l.epoch} · leaf {l.leafIndex}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Destination
-        <Input value={target} onChange={(e) => setTarget(e.target.value)} />
-      </label>
-      <label>
-        Value (ETH)
-        <Input value={value} onChange={(e) => setValue(e.target.value)} />
-      </label>
-      <label>
-        Calldata
-        <Input value={data} onChange={(e) => setData(e.target.value)} />
-      </label>
-      <label>
-        Encoded permission (0x for unrestricted owner)
-        <Input
-          value={permission}
-          onChange={(e) => setPermission(e.target.value)}
-        />
-      </label>
-      <label>
-        <input
-          type="checkbox"
-          checked={sponsor}
-          onChange={(e) => setSponsor(e.target.checked)}
-        />
-        Request Pimlico sponsorship
-      </label>
-      <Button
-        disabled={!valid || busy || !snapshot || !!pendingForSender}
-        onClick={() => {
-          if (record && leaf)
-            accounts.execute.mutate({
-              record,
-              leaf,
-              target: target as Address,
-              value: parseEther(value),
-              data: data as Hex,
-              permission: permission as Hex,
-              sponsor,
-            });
-        }}
-      >
-        Prove and send UserOperation
-      </Button>
-      {accounts.stage && <div role="status">{accounts.stage}</div>}
-      {accounts.pending.map((p) => (
-        <div key={`${p.userOpHash}:${p.signatureHash}`} className="notice">
-          <div className="mono">Pending: {p.userOpHash}</div>
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() => accounts.retry.mutate(p)}
-          >
-            Retry exact signed operation
+          <Button className="new-account-button" disabled={accounts.create.isPending || busy}
+            onClick={() => accounts.create.mutate(undefined, { onSuccess: created => selectAccount(created.id) })}>
+            <Plus size={16} aria-hidden="true" />
+            {accounts.create.isPending ? "Creating…" : "Create stealth account"}
           </Button>
-          <Button
-            variant="outline"
-            disabled={busy || !leaf || !/^0x([\da-f]{2})*$/i.test(permission)}
-            onClick={() => {
-              if (leaf)
-                accounts.refresh.mutate({
-                  pending: p,
-                  leaf,
-                  sponsor,
-                  permission: permission as Hex,
-                });
-            }}
-          >
-            Refresh proof for same transaction
-          </Button>
-          <p>
-            A refreshed attempt keeps the same destination, value, calldata and
-            nonce. Either attempt can confirm; the account nonce prevents both
-            from executing. The bundler may reject a refresh while it still
-            tracks the original.
-          </p>
-        </div>
-      ))}
-      {(accounts.create.error ||
-        accounts.execute.error ||
-        accounts.retry.error ||
-        accounts.refresh.error) && (
-        <div role="alert" className="notice">
-          {errorText(
-            accounts.create.error ??
-              accounts.execute.error ??
-              accounts.retry.error ??
-              accounts.refresh.error,
+          <div className="account-list">
+            {accounts.accounts.map((account, index) => (
+              <button type="button" key={account.id} className={`account-list-item${record?.id === account.id ? " selected" : ""}`}
+                aria-pressed={record?.id === account.id} disabled={busy}
+                onClick={() => selectAccount(account.id)}>
+                <span className="account-avatar"><Wallet size={18} aria-hidden="true" /></span>
+                <span className="account-list-text">
+                  <strong>Account {String(index + 1).padStart(2, "0")}</strong>
+                  <span className="account-address-short">{shortAddress(account.aaAddress)}</span>
+                </span>
+                <ChevronRight className="account-chevron" size={16} aria-hidden="true" />
+              </button>
+            ))}
+            {!accounts.accounts.length && <div className="account-list-empty">Your accounts will appear here.</div>}
+          </div>
+          <p className="account-list-footnote">New accounts are deployed with their first transaction. Export a recovery file after creating one.</p>
+        </aside>
+        <section className="transaction-builder" aria-label="Transaction builder">
+          {!record ? (
+            <div className="builder-empty">
+              <span className="builder-empty-icon"><Wallet size={26} aria-hidden="true" /></span>
+              <h3>Your next transaction starts here</h3>
+              <p>Create a stealth account to open its transaction builder.</p>
+            </div>
+          ) : (
+            <>
+              <div className="builder-heading">
+                <div><span className="eyebrow">Selected account</span><h3>Transaction builder</h3></div>
+                <span className="network-tag">{config.localDemo ? "Local network" : `Chain ${config.executionChainId}`}</span>
+              </div>
+              <div className="builder-account-address">
+                <code>{record.aaAddress}</code>
+                <button type="button" className="copy-address" aria-label="Copy account address" onClick={async () => {
+                  try { await navigator.clipboard.writeText(record.aaAddress); setCopied(record.aaAddress); }
+                  catch { setCopyError("Could not copy the address. Select it above to copy manually."); }
+                }}>
+                  {copied === record.aaAddress ? <Check size={16} /> : <Copy size={16} />}
+                </button>
+              </div>
+              <div className="builder-form">
+                <label>
+                  <span className="field-label"><ShieldCheck size={15} aria-hidden="true" />Registered signer
+                    <span className="field-label-note">{leaves.length} active</span></span>
+                  <select value={selectedLeafId} onChange={event => { setLeafId(event.target.value); setPermission("0x"); }} disabled={busy || !leaves.length}>
+                    {!leaves.length && <option value="">{snapshot ? "No active signer available" : "Loading signers…"}</option>}
+                    {leaves.map(l => <option key={`${l.epoch}:${l.leafIndex}`} value={`${l.epoch}:${l.leafIndex}`}>
+                      {signerAddress(l.keystore.signer.address)} · {l.keystore.signer.is_owner ? "Owner" : "Signer"}
+                    </option>)}
+                  </select>
+                </label>
+                {leaf && <p className="field-help signer-help">{matchingWallet ? "Connected wallet is ready to authorize this account." : `Connect ${shortAddress(signerAddress(leaf.keystore.signer.address))} to authorize this transaction.`}</p>}
+                {!leaves.length && snapshot && <div role="alert" className="notice">
+                  {witnesses.unsupportedReasons.join(" ") || "Register an active signer above to send transactions."}
+                </div>}
+                {!!pending.length && <div role="status" className="notice">This account has a pending transaction. Resolve it below before sending another.</div>}
+                <div className="transaction-fields">
+                  <label>Destination address<Input value={target} placeholder="0x…" spellCheck={false} disabled={busy} onChange={e => setTarget(e.target.value)} /></label>
+                  <label>Amount <span className="amount-input"><Input aria-label="Amount in ETH" value={value} inputMode="decimal" disabled={busy} onChange={e => setValue(e.target.value)} /><span>ETH</span></span></label>
+                </div>
+                <label>Calldata<textarea className="calldata-input" value={data} rows={4} spellCheck={false} disabled={busy} onChange={e => setData(e.target.value)} /></label>
+                <p className="field-help">Use 0x for a transfer, or paste encoded calldata to call a contract.</p>
+                <details className="transaction-options">
+                  <summary>Permissions &amp; gas options</summary>
+                  <div className="transaction-options-content">
+                    <label>Encoded permission<Input value={permission} disabled={busy} onChange={e => setPermission(e.target.value)} /></label>
+                    <p className="field-help">Unrestricted owner: 0x. Other signers must provide their registered permission.</p>
+                    {!config.localDemo && <label className="sponsor-option"><input type="checkbox" checked={sponsor} disabled={busy} onChange={e => setSponsor(e.target.checked)} />Request gas sponsorship</label>}
+                    <p className="field-help">{config.localDemo ? "Fund this account address using the local faucet before sending." : "Fund this account for gas unless sponsorship is available."}</p>
+                  </div>
+                </details>
+                <div className="builder-submit">
+                  <p>Approve two signatures while the app prepares your transaction.</p>
+                  <Button disabled={!valid || busy || !snapshot || !!pending.length} onClick={() => {
+                    if (leaf) { setStageAccountId(record.id); accounts.execute.mutate({ record, leaf, target: target as Address, value: parseEther(value), data: data as Hex, permission: permission as Hex, sponsor }); }
+                  }}>{busy ? "Preparing transaction…" : "Prove & send"}<ArrowUpRight size={16} aria-hidden="true" /></Button>
+                </div>
+                {accounts.stage && stageAccountId === record.id && <div role="status" className="transaction-status">{accounts.stage}</div>}
+                {pending.map(p => <div key={`${p.userOpHash}:${p.signatureHash}`} className="notice pending-transaction">
+                  <strong>Pending transaction</strong><div className="mono">{p.userOpHash}</div>
+                  <div className="row"><Button variant="outline" disabled={busy} onClick={() => { setStageAccountId(record.id); accounts.retry.mutate(p); }}>Check / retry</Button>
+                    <Button variant="outline" disabled={busy || !leaf || !matchingWallet || !validBytes(permission)} onClick={() => {
+                      if (leaf) { setStageAccountId(record.id); accounts.refresh.mutate({ pending: p, leaf, sponsor, permission: permission as Hex }); }
+                    }}>Refresh proof</Button></div>
+                  <p>A refreshed proof keeps the same transaction and nonce. Only one attempt can execute.</p>
+                </div>)}
+              </div>
+            </>
           )}
-        </div>
-      )}
+        </section>
+      </div>
+      {(error || copyError) && <div role="alert" className="notice accounts-error">{error ? errorText(error) : copyError}</div>}
     </Card>
   );
 }

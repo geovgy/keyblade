@@ -123,13 +123,25 @@ export function emptyInput(circuit: CompiledCircuit, name: string) {
 export const fieldHex = (value: bigint | number | string) => toHex(BigInt(value), { size: 32 });
 
 export async function proveAndVerify(circuit: CompiledCircuit, inputs: InputMap) {
+  const started = performance.now();
   const { witness } = await new Noir(circuit).execute(inputs);
+  const witnessed = performance.now();
   const api = await Barretenberg.new({ threads: 2 });
   try {
     const backend = new UltraHonkBackend(circuit.bytecode, api);
-    const options = { keccak: true };
+    const options = { verifierTarget: "evm" as const };
+    const ready = performance.now();
     const proof = await backend.generateProof(witness, options);
-    expect(await backend.verifyProof(proof, options)).toBe(true);
+    const proved = performance.now();
+    const valid = await backend.verifyProof(proof, options);
+    const verified = performance.now();
+    console.log(
+      `Timing: witness ${((witnessed - started) / 1000).toFixed(2)}s; ` +
+      `backend setup ${((ready - witnessed) / 1000).toFixed(2)}s; ` +
+      `prove ${((proved - ready) / 1000).toFixed(2)}s; ` +
+      `verify ${((verified - proved) / 1000).toFixed(2)}s`,
+    );
+    expect(valid).toBe(true);
     return proof;
   } finally {
     await api.destroy();

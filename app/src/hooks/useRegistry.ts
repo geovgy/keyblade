@@ -1,6 +1,6 @@
 import { savedReplacement } from "./registryRecovery";
-import { useMemo } from "react";
-import { createPublicClient, http, parseEventLogs, type Address } from "viem";
+import { useMemo, useState, useEffect } from "react";
+import { createPublicClient, encodeFunctionData, http, parseEventLogs, type Address } from "viem";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useWalletClient, useSwitchChain } from "wagmi";
 import { config } from "../lib/config";
@@ -36,6 +36,10 @@ export function useRegistry(scope?: RecoveryScope) {
     [],
   );
   const queryClient = useQueryClient();
+  const [phase, setPhase] = useState("");
+  const [startedAt, setStartedAt] = useState(0);
+  const [elapsed, setElapsed] = useState(0);
+  const [submittedHash, setSubmittedHash] = useState<`0x${string}`>();
   const { data: wallet } = useWalletClient();
   const { switchChainAsync } = useSwitchChain();
   const queryKey = registryQueryKey(scope);
@@ -106,7 +110,16 @@ export function useRegistry(scope?: RecoveryScope) {
           : wallet.account.address.toLowerCase() !== scope.wallet.toLowerCase()
       )
         throw new Error("Connect the selected active owner wallet");
+      const relayResponse = await fetch("/api/registry");
+      const relay = await relayResponse.json();
+      if (!relayResponse.ok)
+        throw new Error(relay.error ?? "Registry submission is unavailable");
+      if (relay.chainId !== scope.chainId ||
+          relay.registry?.toLowerCase() !== scope.registry.toLowerCase())
+        throw new Error("App and registry submission server configuration differ");
+      setPhase("Switching wallet network…");
       await switchChainAsync({ chainId: scope.chainId });
+      setPhase("Checking registry…");
       const snapshot = await loadRegistry(client, {
         address: scope.registry as Address,
         fromBlock: config.deploymentStartBlock,
@@ -122,8 +135,11 @@ export function useRegistry(scope?: RecoveryScope) {
         ...input,
         snapshot,
         nonce: nextNonce(recovery.leaves),
-        signTypedData: (data) =>
-          wallet.signTypedData({ ...data, account: wallet.account }),
+        onProgress: setPhase,
+        signTypedData: async (data) => {
+          setPhase("Approve signer configuration in your wallet…");
+          return wallet.signTypedData({ ...data, account: wallet.account });
+        },
       });
       const id = crypto.randomUUID();
       const draft: KeystoreLeafRecord = {
@@ -136,28 +152,28 @@ export function useRegistry(scope?: RecoveryScope) {
         registryLeaf: String(registryLeaf(prepared.keystore)),
       };
       savePendingWrite(scope, { id, record: draft });
-      let txHash: `0x${string}`;
-      try {
-        txHash = await wallet.writeContract({
-          ...prepared.write,
-          chain: { ...wallet.chain, id: scope.chainId },
-        });
-      } catch (error) {
-        let cause: unknown = error;
-        let rejected = false;
-        for (let i = 0; i < 8 && cause && typeof cause === "object"; i++) {
-          if ("code" in cause && cause.code === 4001) rejected = true;
-          cause = "cause" in cause ? cause.cause : undefined;
-        }
-        if (rejected) {
-          const latest = readRecovery(scope);
-          latest.pending = latest.pending.filter((p) => p.id !== id);
-          saveRecovery(latest);
-        }
-        throw error;
-      }
+      setPhase("Submitting proof through the app…");
+      const response = await fetch("/api/registry", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          registry: prepared.write.address,
+          data: encodeFunctionData(prepared.write),
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok)
+        throw new Error(result.error ?? "Registry submission failed");
+      if (typeof result.hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(result.hash))
+        throw new Error("Registry submission returned an invalid transaction hash");
+      const txHash = result.hash as `0x${string}`;
       savePendingWrite(scope, { id, record: draft, txHash });
-      const receipt = await client.waitForTransactionReceipt({ hash: txHash });
+      setSubmittedHash(txHash);
+      setPhase("Waiting for transaction confirmation…");
+      const receipt = await client.waitForTransactionReceipt({
+        hash: txHash,
+        timeout: 120_000,
+      });
       if (receipt.status !== "success")
         throw new Error(
           "Registry transaction reverted; pending recovery retained",
@@ -187,8 +203,22 @@ export function useRegistry(scope?: RecoveryScope) {
       );
       return txHash;
     },
+    onMutate: () => {
+      setPhase("Checking registry…");
+      setStartedAt(Date.now());
+      setElapsed(0);
+      setSubmittedHash(undefined);
+    },
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });
+  useEffect(() => {
+    if (!change.isPending) return;
+    const timer = setInterval(
+      () => setElapsed(Math.floor((Date.now() - startedAt) / 1000)),
+      1000,
+    );
+    return () => clearInterval(timer);
+  }, [change.isPending, startedAt]);
   const resolve = useMutation({
     mutationFn: async () => {
       if (!scope || config.deploymentStartBlock === undefined)
@@ -311,5 +341,5 @@ export function useRegistry(scope?: RecoveryScope) {
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });
-  return { ...query, change, resolve };
+  return { ...query, change, resolve, phase, elapsed, submittedHash };
 }

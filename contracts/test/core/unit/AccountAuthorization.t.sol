@@ -51,7 +51,7 @@ contract AccountAuthorizationTest is Test {
         AuthInputs memory auth = _auth();
         // A valid roots hash is sufficient; authorization does not read epoch metadata.
         vm.mockCallRevert(address(registry), abi.encodeCall(IAccountRegistry.rootsEpoch, (auth.rootsHash)), "unused");
-        bytes32[] memory inputs = new bytes32[](7);
+        bytes32[] memory inputs = new bytes32[](8);
         inputs[0] = bytes32(auth.rootsHash);
         inputs[1] = auth.account;
         inputs[2] = auth.nullifier;
@@ -59,6 +59,7 @@ contract AccountAuthorizationTest is Test {
         inputs[4] = bytes32(uint256(789));
         inputs[5] = bytes32(uint256(0x9d447d956f18f06efc4e1fa2b715e6a4));
         inputs[6] = bytes32(uint256(0x6fe680d3d35e1ebe90b9d56ad1eddca1));
+        inputs[7] = bytes32(registry.rootsRegistrySize(auth.rootsHash));
         vm.expectCall(address(verifier), abi.encodeCall(IVerifier.verify, (hex"1234", inputs)));
         assertTrue(authorization.verifyAuth(auth, hex"1234"));
 

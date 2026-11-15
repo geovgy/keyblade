@@ -1,5 +1,4 @@
 import {
-  UnsupportedWitnessError,
   type RegistrySnapshot,
 } from "../lib/registry";
 import type { KeystoreLeafRecord } from "../lib/keystore";
@@ -16,7 +15,7 @@ export function inspectWitnesses(
         snapshot.state.witness(record, secret);
         usable.push(record);
       } catch (error) {
-        if (error instanceof UnsupportedWitnessError)
+        if (error instanceof Error && error.message !== "Leaf has been revoked")
           reasons.add(error.message);
       }
     }

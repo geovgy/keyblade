@@ -200,6 +200,23 @@ export function RegistryPanel({
             {ownerWarning}
           </div>
         )}
+        {registry.change.isPending && (
+          <div className="notice" role="status" aria-live="polite">
+            <strong>{registry.phase}</strong>
+            <p>
+              {Math.floor(registry.elapsed / 60)}m {registry.elapsed % 60}s
+              elapsed.
+            </p>
+            {registry.submittedHash ? (
+              <p>Transaction submitted: {registry.submittedHash}</p>
+            ) : (
+              <p>
+                No transaction has been submitted yet. Browser proof generation
+                can take several minutes. Keep this tab open.
+              </p>
+            )}
+          </div>
+        )}
         <div className="row">
           <Button
             disabled={
@@ -212,7 +229,7 @@ export function RegistryPanel({
             onClick={() => change()}
           >
             {registry.change.isPending
-              ? "Preparing / confirming…"
+              ? "Working…"
               : previous
                 ? "Update signer"
                 : "Register signer"}

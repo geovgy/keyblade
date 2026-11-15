@@ -1,6 +1,6 @@
 use indexed_merkle_tree::IMTProof;
 use keccak256::keccak256;
-use keystore::{Keystore, KeystoreProof, registry::{register_keystore, update_keystore}};
+use keystore::{Keystore, KeystoreProof, registry::{authorize_owner, register_keystore, update_keystore}};
 use shared::{
     constants::{NULLIFIER_TREE_DEPTH, REGISTRY_TREE_DEPTH},
     proofs::RecursiveInnerProof,
@@ -102,20 +102,30 @@ fn main(
         previous_leaf_index,
         is_registering,
     );
+    if nonce == 0 {
+        assert(is_registering, "updates require a previous nonce");
+        // Bootstrap the account with its Ethereum address.
+        signature.unwrap().verify_signature(new_keystore.eth_address, message);
+    } else {
+        authorize_owner(
+            new_keystore,
+            owner,
+            auth_registry_root,
+            auth_nullifier_root,
+            auth_tree_epoch,
+            nullifying_secret,
+            message,
+            signature,
+            auth_proof,
+        );
+    }
     let change = if is_registering {
         register_keystore(
             new_keystore,
             nullifying_secret,
             nonce,
-            auth_tree_epoch,
-            auth_registry_root,
-            auth_nullifier_root,
             nonce_nullifier_root,
-            owner,
             previous_nonce_proof,
-            message,
-            signature,
-            auth_proof,
         )
     } else {
         update_keystore(
@@ -126,15 +136,8 @@ fn main(
             previous_registry_root,
             previous_nullifier_root,
             previous,
-            auth_tree_epoch,
-            auth_registry_root,
-            auth_nullifier_root,
             nonce_nullifier_root,
-            owner,
             previous_nonce_proof,
-            message,
-            signature,
-            auth_proof,
         )
     };
     let (eip712_domain_hi, eip712_domain_lo) = split_hashed_message(eip712_domain);

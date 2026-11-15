@@ -42,6 +42,9 @@ contract AccountRegistry is IAccountRegistry, EIP712 {
     // The upstream automatic insertion does not reject duplicate update keys.
     mapping(uint256 epoch => mapping(uint256 updateNullifier => bool used)) internal _updateNullifiers;
 
+    // Leaf count at each root pair, including roots retained during the grace period.
+    mapping(uint256 rootsHash => uint256 size) public rootsRegistrySize;
+
     constructor(IPoseidon2 poseidon2_, IVerifier verifier_) EIP712("AccountRegistry", "1") {
         if (address(poseidon2_) == address(0)) revert CannotBeNullAddress();
         if (address(verifier_) == address(0)) revert CannotBeNullAddress();
@@ -209,5 +212,6 @@ contract AccountRegistry is IAccountRegistry, EIP712 {
         uint256 rootsHash = poseidon2.hash_3(epoch, registryRoot, nullifierRoot);
         _activeRoots[rootsHash] = true;
         rootsEpoch[rootsHash] = epoch;
+        rootsRegistrySize[rootsHash] = _trees[epoch].size;
     }
 }

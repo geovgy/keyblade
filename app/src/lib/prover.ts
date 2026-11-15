@@ -28,10 +28,16 @@ export class Prover {
   private initialization?: Promise<void>;
   private compiled?: CompiledCircuit;
   private readonly type: CircuitType;
+  private readonly onProgress?: (stage: string) => void;
 
-  constructor(type: CircuitType, circuit?: CompiledCircuit) {
+  constructor(
+    type: CircuitType,
+    circuit?: CompiledCircuit,
+    onProgress?: (stage: string) => void,
+  ) {
     this.type = type;
     this.compiled = circuit;
+    this.onProgress = onProgress;
   }
 
   get circuit() {
@@ -56,29 +62,96 @@ export class Prover {
   }
 
   private async initialize() {
-    const [circuit, { Noir }, { Barretenberg, UltraHonkBackend }] =
-      await Promise.all([
-        this.compiled ?? loadCircuit(this.type),
-        import("@noir-lang/noir_js"),
-        import("@aztec-foundation/bb.js"),
-      ]);
-    // Explicit WASM assets avoid Noir's relative URLs inside Vite's dependency cache.
-    if (typeof window !== "undefined") {
-      await (await import("./noir-browser")).initializeNoirBrowser();
+    this.onProgress?.("Loading circuit…");
+    this.compiled ??= await loadCircuit(this.type);
+    // Browser witness execution uses a disposable worker. Do not allocate
+    // either WASM engine while the user is still approving a signature.
+    if (typeof window === "undefined") {
+      const { Noir } = await import("@noir-lang/noir_js");
+      this.program = new Noir(this.compiled);
     }
-    // The checked-in VKs use 2^21 rows for registry_set and 2^20 for authorization.
+  }
+
+  private async initializeBackend() {
+    if (this.api) return;
+    this.onProgress?.("Loading proof engine and proving parameters…");
+    const { Barretenberg, UltraHonkBackend, Crs, GrumpkinCrs } = await import(
+      "@aztec-foundation/bb.js"
+    );
+    // Own the handle before SRS initialization so a failed download or memory
+    // allocation can be cleaned up instead of leaking a worker on each retry.
     const api = await Barretenberg.new({
       threads: 1,
-      srsSize: this.type === "registry_set" ? 2 ** 21 : 2 ** 20,
+      ...(typeof window !== "undefined"
+        ? { skipSrsInit: true }
+        : { srsSize: 2 ** 20 }),
     });
+    this.api = api;
     try {
-      this.program = new Noir(circuit);
-      this.honk = new UltraHonkBackend(circuit.bytecode, api);
-      this.compiled = circuit;
-      this.api = api;
+      if (typeof window !== "undefined") {
+        const crs = await Crs.new(2 ** 20);
+        // bb.js 6 caches the 2^21-point, 128 MiB uncompressed CRS in one
+        // IndexedDB value, exceeding Chromium's per-value limit. Initialize
+        // directly and let the browser HTTP cache retain the downloaded data.
+        // Caching a proving parameter must never decide whether a proof works.
+        await api.srsInitSrs({
+          pointsBuf: crs.getG1Data(),
+          numPoints: crs.numPoints,
+          g2Point: crs.getG2Data(),
+        });
+        const grumpkin = await GrumpkinCrs.new(2 ** 16);
+        await api.srsInitGrumpkinSrs({
+          pointsBuf: grumpkin.getG1Data(),
+          numPoints: grumpkin.numPoints,
+        });
+      }
+      this.honk = new UltraHonkBackend(this.circuit.bytecode, api);
     } catch (error) {
+      this.api = undefined;
       await api.destroy();
       throw error;
+    }
+  }
+
+  private async witness(inputs: InputMap): Promise<Uint8Array> {
+    if (typeof window === "undefined")
+      return (await this.noir.execute(inputs)).witness;
+    // Termination releases Noir's WASM memory BEFORE Barretenberg allocates its
+    // proving workspace. Keeping both alive can exhaust browser memory.
+    const worker = new Worker(new URL("./witness.worker.ts", import.meta.url), {
+      type: "module",
+    });
+    try {
+      return await new Promise<Uint8Array>((resolve, reject) => {
+        const timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                "Witness generation timed out. No transaction was submitted.",
+              ),
+            ),
+          120_000,
+        );
+        worker.onmessage = (
+          event: MessageEvent<{ witness?: Uint8Array; error?: string }>,
+        ) => {
+          clearTimeout(timer);
+          if (event.data.witness) resolve(event.data.witness);
+          else
+            reject(new Error(event.data.error ?? "Witness generation failed"));
+        };
+        worker.onerror = () => {
+          clearTimeout(timer);
+          reject(
+            new Error(
+              "Witness worker stopped unexpectedly. No transaction was submitted.",
+            ),
+          );
+        };
+        worker.postMessage({ circuit: this.circuit, inputs });
+      });
+    } finally {
+      worker.terminate();
     }
   }
 
@@ -94,13 +167,17 @@ export class Prover {
 
   async prove(inputs: InputMap) {
     await this.init();
-    const { witness } = await this.noir.execute(inputs);
+    this.onProgress?.("Preparing private witness…");
+    const witness = await this.witness(inputs);
+    await this.initializeBackend();
+    this.onProgress?.("Generating proof in your browser…");
     // These verifiers use ZK Keccak Honk; legacy `keccak: true` disables ZK.
     return this.backend.generateProof(witness, { verifierTarget: "evm" });
   }
 
   async verify(proof: ProofData) {
     await this.init();
+    await this.initializeBackend();
     return this.backend.verifyProof(proof, { verifierTarget: "evm" });
   }
 }

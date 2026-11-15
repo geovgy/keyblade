@@ -19,7 +19,7 @@ contract AccountAuthorization is IAccountAuthorization {
     function verifyAuth(AuthInputs calldata auth, bytes calldata proof) external view returns (bool) {
         if (!registry.isValidRootsHash(auth.rootsHash)) return false;
 
-        bytes32[] memory inputs = new bytes32[](7);
+        bytes32[] memory inputs = new bytes32[](8);
         inputs[0] = bytes32(auth.rootsHash);
         inputs[1] = auth.account;
         inputs[2] = auth.nullifier;
@@ -27,6 +27,7 @@ contract AccountAuthorization is IAccountAuthorization {
         inputs[4] = bytes32(uint256(uint160(auth.permissionHash)));
         inputs[5] = bytes32(uint256(auth.messageHash) >> 128);
         inputs[6] = bytes32(uint256(auth.messageHash) & type(uint128).max);
+        inputs[7] = bytes32(registry.rootsRegistrySize(auth.rootsHash));
         try verifier.verify(proof, inputs) returns (bool valid) {
             return valid;
         } catch {

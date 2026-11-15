@@ -55,3 +55,52 @@ pub fn assert_merkle_leaf_membership_with_hasher<let M: u32>(
         "Merkle leaf membership check failed",
     );
 }
+
+// Lean trees promote nodes without hashing when a right sibling is missing.
+// The raw root does not authenticate size. Callers relying on a physical index
+// for revocation must authenticate size separately to prevent path aliases.
+pub fn assert_lean_merkle_leaf_membership<let M: u32>(
+    root: Field,
+    leaf: Field,
+    index: Field,
+    size: Field,
+    paths: [Field; M],
+) {
+    let mut width = size as u64;
+    assert(size == width as Field, "Invalid registry size");
+    assert((width > 0) & (width <= (1 as u64 << M as u64)), "Invalid registry size");
+    let mut idx = index as u64;
+    assert((index == idx as Field) & (idx < width), "Registry index out of range");
+    let mut node = leaf;
+    for level in 0..M {
+        let sibling_exists = (idx ^ 1) < width;
+        if sibling_exists {
+            assert(paths[level] != 0, "Missing registry sibling");
+            node = if (idx & 1) == 0 {
+                hash([node, paths[level]])
+            } else {
+                hash([paths[level], node])
+            };
+        } else {
+            assert(paths[level] == 0, "Unexpected registry sibling");
+        }
+        idx >>= 1;
+        width = (width + 1) / 2;
+    }
+    assert((idx == 0) & (width == 1), "Registry path exceeds depth");
+    assert(node == root, "Merkle leaf membership check failed");
+}
+
+#[test]
+fn lean_tree_promoted_leaf_uses_physical_index() {
+    let left = hash([11, 22]);
+    let root = hash([left, 33]);
+    assert_lean_merkle_leaf_membership(root, 33, 2, 3, [0, left, 0]);
+}
+
+#[test(should_fail)]
+fn lean_tree_cannot_claim_compressed_index() {
+    let left = hash([11, 22]);
+    let root = hash([left, 33]);
+    assert_lean_merkle_leaf_membership(root, 33, 1, 3, [left, 0, 0]);
+}

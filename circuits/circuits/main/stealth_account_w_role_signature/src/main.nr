@@ -15,6 +15,7 @@ pub struct AuthorizationResult {
     pub permission_hash: Field,
     pub hashed_message_hi: Field,
     pub hashed_message_lo: Field,
+    pub registry_size: Field,
 }
 
 // The roots hash commits to the private epoch and both private roots.
@@ -61,5 +62,6 @@ fn main(
         permission_hash: authorization.keystore.signer.permission_hash,
         hashed_message_hi,
         hashed_message_lo,
+        registry_size: authorization.registry_size,
     }
 }

@@ -5,6 +5,7 @@ import { errorText } from "./lib/errors";
 import { ConnectKitButton } from "connectkit";
 import { useAccount, useSignMessage } from "wagmi";
 import { config, missingConfig } from "./lib/config";
+import { LocalDemo } from "./components/LocalDemo";
 import { recoveryMessage, verifyRecoveryIdentity } from "./lib/wallet";
 import {
   readRecovery,
@@ -102,6 +103,7 @@ export default function App() {
             chain. Proofs are created in your browser.
           </p>
         </div>
+        {config.localDemo && <LocalDemo />}
         {missingConfig.length > 0 && (
           <div className="panel notice">
             Setup required: {missingConfig.join(", ")}. Configure the app

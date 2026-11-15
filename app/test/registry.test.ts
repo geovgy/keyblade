@@ -22,6 +22,7 @@ import {
   buildAuthorizationInputs,
   buildRegistryChangeInputs,
   loadRegistry,
+  registryRoot,
   nextNonce,
   RegistryState,
   type AccountSetLog,
@@ -191,20 +192,12 @@ test("app builders execute genuine Noir bootstrap, add, update, delete, and auth
   const replacement = append(s, update);
   history.push(replacement);
   expect(() => s.state.witness(target, "42")).toThrow("revoked");
-  await expect(
-    buildAuthorizationInputs(
-      {
-        snapshot: s,
-        leaf: replacement,
-        secret: "42",
-        blinding: "17",
-        digest,
-        signature: await other.sign({ hash: digest }),
-      },
-      authorizationCircuit,
-    ),
-  ).rejects.toThrow("compressed path index");
-  // A genuine fourth insertion makes raw index 2 representable by this circuit.
+  const promoted = await buildAuthorizationInputs(
+    { snapshot: s, leaf: replacement, secret: "42", blinding: "17", digest,
+      signature: await other.sign({ hash: digest }) }, authorizationCircuit,
+  );
+  await new Noir(authorizationCircuit).execute(promoted);
+  // Growing the tree preserves the same physical index and revocation key.
   const fourth = await change(
     s,
     nextNonce(history),
@@ -433,7 +426,7 @@ function loaderFixture(
       reads.push(blockNumber);
       return functionName === "currentEpoch"
         ? 0n
-        : [root.registry.root, mode === "roots" ? 1n : root.nullifiers.root];
+        : [registryRoot(root.registry), mode === "roots" ? 1n : root.nullifiers.root];
     },
   } as unknown as PublicClient;
   return { client, ranges, reads, state };
