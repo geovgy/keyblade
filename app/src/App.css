@@ -183,3 +183,109 @@ select {
   .builder-heading { flex-wrap: wrap; }
   .builder-empty { min-height: 260px; }
 }
+
+/* Account and settings pages */
+.brand { text-decoration: none; white-space: nowrap; }
+.main-nav { display: flex; gap: 6px; padding: 5px; border: 1px solid #e0e6d9; border-radius: 12px; background: #eef2e9; }
+.main-nav a { display: flex; align-items: center; gap: 8px; padding: 10px 16px; color: #74816a; font-size: 13px; font-weight: 600; text-decoration: none; border-radius: 8px; }
+.main-nav a:hover { color: #294936; }
+.main-nav a[aria-current="page"] { color: #294936; background: #fff; box-shadow: 0 2px 6px #20352f09; }
+.page-intro { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; max-width: none; }
+.page-intro h1 { margin: 14px 0; }
+.page-intro p { margin: 0; max-width: 590px; font-size: 14px; }
+.page-intro > .network-tag { margin-top: 8px; }
+.text-link { display: inline-flex; align-items: center; gap: 7px; padding: 0; border: 0; background: none; color: #526d41; font-size: 12px; font-weight: 600; text-decoration: none; }
+.text-link:hover { color: #203f32; text-decoration: underline; }
+.account-overview { padding: 26px 30px; }
+.overview-title { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
+.overview-icon { display: grid; place-items: center; width: 46px; height: 46px; background: #edf2e6; color: #5e7c45; border-radius: 12px; flex-shrink: 0; }
+.overview-title h2 { margin: 5px 0 0; font-size: 20px; }
+.overview-title .eyebrow { font-size: 9px; letter-spacing: 1.5px; }
+.overview-title > .text-link { margin-left: auto; }
+.overview-address { display: flex; align-items: center; gap: 14px; padding: 15px 18px; background: #f6f8f3; border: 1px solid #e5eadf; border-radius: 10px; }
+.overview-address code { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; letter-spacing: .2px; }
+.overview-wallet { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 16px; color: #7b8971; font-size: 11px; }
+.overview-wallet code { overflow-wrap: anywhere; }
+.setup-notice { margin-bottom: 24px; }
+.notice a { text-decoration: underline; }
+.onboarding-empty { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 60px 24px; }
+.onboarding-empty h2 { margin: 0; }
+.onboarding-empty p { max-width: 430px; font-size: 14px; margin-bottom: 25px; }
+.onboarding-empty .button { text-decoration: none; font-size: 13px; }
+.account-balance { color: #3f5a32; font-size: 11px; font-weight: 600; overflow-wrap: anywhere; }
+.selected-account-balance { display: grid; gap: 7px; padding-bottom: 24px; margin-bottom: 24px; border-bottom: 1px solid #e7ecdf; }
+.selected-account-balance > span { color: #7a8870; font-size: 11px; }
+.selected-account-balance strong { font-family: Manrope, sans-serif; font-size: 26px; letter-spacing: -.7px; font-weight: 600; overflow-wrap: anywhere; }
+.selected-account-balance strong span { color: #819170; font-size: 14px; letter-spacing: 0; }
+.builder-account-address { margin-bottom: 20px; }
+.signers-panel { padding: 0; overflow: hidden; }
+.signers-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 28px; }
+.signers-heading h2 { margin: 6px 0; font-size: 25px; }
+.signers-heading p { font-size: 13px; margin: 0; }
+.signer-table-scroll { width: 100%; overflow-x: auto; }
+.signer-table { width: 100%; border-collapse: collapse; text-align: left; }
+.signer-table th { padding: 13px 20px; background: #f6f8f2; color: #78866e; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; border-top: 1px solid #e6eade; border-bottom: 1px solid #e6eade; white-space: nowrap; }
+.signer-table th:first-child, .signer-table td:first-child { padding-left: 28px; }
+.signer-table th:last-child, .signer-table td:last-child { padding-right: 28px; }
+.signer-table td { padding: 22px 20px; border-bottom: 1px solid #edf0e7; vertical-align: middle; }
+.signer-table tbody tr:last-child td { border-bottom: 0; }
+.signer-address { font-size: 11px; white-space: nowrap; }
+.signer-detail { margin-top: 7px; color: #8a957f; font-size: 10px; }
+.permission-label { display: block; font-size: 12px; white-space: nowrap; color: #576a4b; }
+.permission-hash { display: block; margin-top: 5px; font-size: 10px; overflow-wrap: anywhere; min-width: 125px; max-width: 200px; color: #8a957f; }
+.role-badge { display: inline-flex; align-items: center; gap: 4px; padding: 5px 8px; font-size: 10px; border-radius: 20px; background: #f1f2ed; color: #78826f; white-space: nowrap; }
+.role-badge.owner { background: #edf3e6; color: #607e45; }
+.signer-actions { display: flex; gap: 7px; white-space: nowrap; }
+.signer-actions button { font-size: 11px; padding: 0 9px; height: 32px; gap: 5px; }
+.danger-action { color: #a15d52; }
+.danger-action:hover { background: #faf0ed; border-color: #e3c6bd; }
+.danger-button { background: #984b3e; color: white; }
+.signer-table .signers-empty { text-align: center; padding: 48px 24px; color: #819075; font-size: 13px; }
+.signer-notice { margin: 0 28px 24px; }
+.signer-notice p { margin: 8px 0; font-size: 12px; }
+.signer-notice p:first-child { margin-top: 0; }
+.signer-editor { padding: 26px 28px; background: #f8faf4; border-top: 1px solid #e2e8d9; }
+.editor-heading { display: flex; justify-content: space-between; align-items: center; }
+.editor-heading h3 { margin: 0; font-size: 18px; }
+.signer-editor > p { font-size: 13px; margin: 0; }
+.signer-editor .field-help { font-size: 11px; color: #849077; line-height: 1.6; }
+.signer-editor input:not([type="checkbox"]) { font-family: monospace; font-size: 12px; }
+.signer-flags { gap: 24px; }
+.signer-flags label { display: flex; align-items: center; gap: 8px; }
+.signer-hash-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.backup-reminder { display: block; margin-top: 6px; color: #7e8d72; font-size: 11px; }
+.utility-panel > summary { cursor: pointer; font-size: 14px; font-weight: 600; }
+.utility-panel > summary > span { margin-left: 12px; font-size: 11px; font-weight: 400; color: #89947e; }
+.utility-content { margin-top: 24px; }
+.utility-content p { font-size: 13px; margin: 0; }
+.identity-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 16px; }
+.recovery-actions { align-items: flex-end; }
+.recovery-actions label { flex: 1; min-width: 200px; }
+.utility-panel > .panel { margin: 24px 0 0; }
+
+@media (max-width: 960px) {
+  .signer-table th, .signer-table td { padding-left: 14px; padding-right: 14px; }
+  .signer-actions { flex-direction: column; }
+}
+@media (max-width: 720px) {
+  .app-header { height: auto; min-height: 112px; flex-wrap: wrap; gap: 16px; padding: 20px 0 14px; }
+  .brand { font-size: 20px; }
+  .main-nav { order: 3; width: 100%; }
+  .main-nav a { flex: 1; justify-content: center; padding: 9px 12px; }
+  .page-intro { flex-direction: column; gap: 16px; margin-bottom: 28px; }
+  .page-intro > .network-tag { margin-top: 0; }
+  .account-overview { padding: 22px 20px; }
+  .overview-title { flex-wrap: wrap; gap: 12px; }
+  .overview-title > .text-link { width: 100%; margin-left: 0; margin-top: 4px; }
+  .overview-address { padding: 12px; }
+  .overview-address code { font-size: 11px; }
+  .signers-heading { padding: 22px 20px; align-items: flex-start; flex-direction: column; }
+  .signer-table { min-width: 760px; }
+  .signer-table th:first-child, .signer-table td:first-child { padding-left: 20px; }
+  .signer-notice { margin: 0 20px 20px; }
+  .signer-editor { padding: 22px 20px; }
+  .signer-hash-fields, .identity-controls { grid-template-columns: 1fr; }
+  .utility-panel { padding: 22px 20px; }
+  .utility-panel > summary > span { display: block; margin: 8px 0 0; }
+  .selected-account-balance strong { font-size: 23px; }
+}

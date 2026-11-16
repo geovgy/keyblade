@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useWalletClient, useSwitchChain } from "wagmi";
 import {
   createPublicClient,
@@ -54,6 +54,7 @@ export function useAccounts(
   identity: KeystoreIdentity,
   snapshot?: RegistrySnapshot,
 ) {
+  const queryClient = useQueryClient();
   const [stage, setStage] = useState("");
   const [revision, setRevision] = useState(0);
   const { data: wallet } = useWalletClient();
@@ -82,7 +83,7 @@ export function useAccounts(
             verificationGasFloor: config.verificationGasFloor,
           })
         : undefined,
-    [scope.registry, scope.chainId],
+    [scope.chainId],
   );
 
   const readPending = (): PendingOperation[] =>
@@ -127,6 +128,7 @@ export function useAccounts(
     );
     saveRecovery(data);
     setRevision((x) => x + 1);
+    void queryClient.invalidateQueries({ queryKey: ["account-balance", pending.chainId, config.executionRpc, pending.operation.sender.toLowerCase()] });
   }
   async function request(input: ExecutionInput): Promise<ExecuteRequest> {
     if (!service || !wallet || !snapshot || !config.executionChainId)

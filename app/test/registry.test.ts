@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { Noir, type CompiledCircuit } from "@noir-lang/noir_js";
 import {
+  createPublicClient,
+  custom,
   domainSeparator,
   toHex,
   type Address,
@@ -448,6 +450,18 @@ test("loader sorts complete logs and pins all reads while paging provider ranges
   ]);
   expect(fixture.reads.every((block) => block === 4005n)).toBe(true);
   expect(loaded.blockHash).toBe(toHex(1n, { size: 32 }));
+});
+test("loader includes a newly confirmed block even when the RPC client has cached an older head", async () => {
+  let head = 4004n;
+  const live = createPublicClient({ cacheTime: 60_000, transport: custom({ request: async () => toHex(head) }) });
+  expect(await live.getBlockNumber()).toBe(4004n);
+  head = 4005n;
+  expect(await live.getBlockNumber()).toBe(4004n);
+  const fixture = loaderFixture();
+  fixture.client.getBlockNumber = live.getBlockNumber;
+  const loaded = await loadRegistry(fixture.client, { address: registryAddress, fromBlock: 0n });
+  expect(loaded.blockNumber).toBe(4005n);
+  expect(fixture.ranges.at(-1)?.toBlock).toBe(4005n);
 });
 for (const [mode, message] of [
   ["missing", "unordered"],

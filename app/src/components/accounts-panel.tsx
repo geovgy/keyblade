@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useAccount } from "wagmi";
-import { ArrowUpRight, Check, ChevronRight, Copy, Plus, ShieldCheck, Wallet } from "lucide-react";
+import { ArrowUpRight, Check, ChevronRight, Copy, Plus, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
 import { errorText } from "../lib/errors";
-import { isAddress, parseEther, toHex, type Address, type Hex } from "viem";
+import { formatEther, isAddress, parseEther, toHex, type Address, type Hex } from "viem";
 import { config } from "../lib/config";
 import type { KeystoreIdentity } from "../lib/keystore";
 import type { RecoveryScope } from "../lib/storage";
@@ -10,6 +10,7 @@ import type { RegistrySnapshot } from "../lib/registry";
 import { readRecovery } from "../lib/storage";
 import { inspectWitnesses } from "../hooks/witnesses";
 import { useAccounts } from "../hooks/useAccounts";
+import { useAccountBalances } from "../hooks/useAccountBalances";
 import { Button } from "./button";
 import { Input } from "./input";
 import { Card } from "./card";
@@ -24,6 +25,7 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   snapshot?: RegistrySnapshot;
 }) {
   const accounts = useAccounts(scope, identity, snapshot);
+  const balances = useAccountBalances(accounts.accounts);
   const { address: connected } = useAccount();
   const [accountId, setAccountId] = useState("");
   const [leafId, setLeafId] = useState("");
@@ -36,6 +38,7 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   const [copied, setCopied] = useState("");
   const [copyError, setCopyError] = useState("");
   const record = accounts.accounts.find(a => a.id === accountId) ?? accounts.accounts[0];
+  const selectedBalance = balances[accounts.accounts.findIndex(account => account.id === record?.id)];
   const witnesses = inspectWitnesses(
     snapshot,
     readRecovery(scope).leaves.filter(l => l.keystore.signer.ecdsa_enabled),
@@ -66,11 +69,13 @@ export function AccountsPanel({ scope, identity, snapshot }: {
     <Card className="accounts-workspace">
       <div className="accounts-heading">
         <div>
-          <div className="eyebrow">03 / Execution</div>
+          <div className="eyebrow">Execution accounts</div>
           <h2>Stealth accounts</h2>
           <p>Choose an account. Build and send a transaction.</p>
         </div>
-        <span className="account-count">{accounts.accounts.length} saved</span>
+        <div className="row"><span className="account-count">{accounts.accounts.length} saved</span>
+          <Button variant="outline" size="sm" aria-label="Refresh balances" disabled={!balances.length || balances.some(balance => balance.isFetching)} onClick={() => balances.forEach(balance => { void balance.refetch(); })}><RefreshCw size={15} aria-hidden="true" /></Button>
+        </div>
       </div>
       <div className="accounts-layout">
         <aside className="accounts-sidebar" aria-label="Stealth accounts">
@@ -84,7 +89,9 @@ export function AccountsPanel({ scope, identity, snapshot }: {
             {accounts.create.isPending ? "Creating…" : "Create stealth account"}
           </Button>
           <div className="account-list">
-            {accounts.accounts.map((account, index) => (
+            {accounts.accounts.map((account, index) => {
+              const balance = balances[index];
+              return (
               <button type="button" key={account.id} className={`account-list-item${record?.id === account.id ? " selected" : ""}`}
                 aria-pressed={record?.id === account.id} disabled={busy}
                 onClick={() => selectAccount(account.id)}>
@@ -92,10 +99,12 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                 <span className="account-list-text">
                   <strong>Account {String(index + 1).padStart(2, "0")}</strong>
                   <span className="account-address-short">{shortAddress(account.aaAddress)}</span>
+                  <span className="account-balance">{balance?.isError ? "Balance unavailable" : balance?.data !== undefined ? `${formatEther(balance.data)} ETH` : "Loading balance…"}</span>
                 </span>
                 <ChevronRight className="account-chevron" size={16} aria-hidden="true" />
               </button>
-            ))}
+              );
+            })}
             {!accounts.accounts.length && <div className="account-list-empty">Your accounts will appear here.</div>}
           </div>
           <p className="account-list-footnote">New accounts are deployed with their first transaction. Export a recovery file after creating one.</p>
@@ -122,6 +131,9 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                   {copied === record.aaAddress ? <Check size={16} /> : <Copy size={16} />}
                 </button>
               </div>
+              <div className="selected-account-balance"><span>Available balance</span><strong>{selectedBalance?.isError ? "Balance unavailable" : selectedBalance?.data !== undefined ? <>{formatEther(selectedBalance.data)} <span>ETH</span></> : "Loading…"}</strong>
+                {selectedBalance?.isError && <button type="button" className="text-link" onClick={() => selectedBalance.refetch()}>Retry balance</button>}
+              </div>
               <div className="builder-form">
                 <label>
                   <span className="field-label"><ShieldCheck size={15} aria-hidden="true" />Registered signer
@@ -135,7 +147,7 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                 </label>
                 {leaf && <p className="field-help signer-help">{matchingWallet ? "Connected wallet is ready to authorize this account." : `Connect ${shortAddress(signerAddress(leaf.keystore.signer.address))} to authorize this transaction.`}</p>}
                 {!leaves.length && snapshot && <div role="alert" className="notice">
-                  {witnesses.unsupportedReasons.join(" ") || "Register an active signer above to send transactions."}
+                  {witnesses.unsupportedReasons.join(" ") || <>Register an active signer in <a href="/settings">Settings</a> to send transactions.</>}
                 </div>}
                 {!!pending.length && <div role="status" className="notice">This account has a pending transaction. Resolve it below before sending another.</div>}
                 <div className="transaction-fields">

@@ -1,288 +1,134 @@
-import { useState } from "react";
-import { errorText } from "../lib/errors";
+import { useEffect, useRef, useState } from "react";
+import { Pencil, Plus, RefreshCw, ShieldCheck, Trash2, X } from "lucide-react";
 import { useAccount } from "wagmi";
-import { isAddress, zeroHash, type Address, type Hex } from "viem";
+import { isAddress, toHex, zeroAddress, zeroHash, type Address, type Hex } from "viem";
+import { errorText } from "../lib/errors";
 import { inspectWitnesses } from "../hooks/witnesses";
-import { useRegistry } from "../hooks/useRegistry";
+import type { useRegistry } from "../hooks/useRegistry";
 import { readRecovery, type RecoveryScope } from "../lib/storage";
-import type { KeystoreIdentity, SignerConfig } from "../lib/keystore";
+import { FIELD, type KeystoreIdentity, type KeystoreLeafRecord, type SignerConfig } from "../lib/keystore";
 import { Button } from "./button";
 import { Input } from "./input";
-import { Card } from "./card";
-import { AccountsPanel } from "./accounts-panel";
-export function RegistryPanel({
-  scope,
-  identity,
-}: {
+
+const leafId = (leaf: KeystoreLeafRecord) => `${leaf.epoch}:${leaf.leafIndex}`;
+const signerAddress = (leaf: KeystoreLeafRecord) => toHex(BigInt(leaf.keystore.signer.address), { size: 20 });
+const fieldHash = (value: string) => /^0x[\da-f]{64}$/i.test(value) && BigInt(value) < FIELD;
+
+export function RegistryPanel({ scope, identity, registry }: {
   scope: RecoveryScope;
   identity: KeystoreIdentity;
+  registry: ReturnType<typeof useRegistry>;
 }) {
   const { address: connected } = useAccount();
-  const registry = useRegistry(scope);
+  const [editor, setEditor] = useState<"register" | "change" | "revoke" | null>(null);
+  const [selected, setSelected] = useState("");
   const [signer, setSigner] = useState(scope.wallet);
-  const [owner, setOwner] = useState(true);
+  const [owner, setOwner] = useState(false);
   const [ecdsa, setEcdsa] = useState(true);
   const [vk, setVk] = useState<string>(zeroHash);
   const [permission, setPermission] = useState<string>(zeroHash);
-  const [selected, setSelected] = useState("");
+  const [confirmed, setConfirmed] = useState("");
+  const editorRef = useRef<HTMLDivElement>(null);
   const recovery = registry.data?.recovery ?? readRecovery(scope);
-  const records = recovery.leaves;
-  const previous = records.find(
-    (r) => `${r.epoch}:${r.leafIndex}` === selected,
-  );
-  const ownerWitnesses = inspectWitnesses(
-    registry.data?.snapshot,
-    [...records]
-      .reverse()
-      .filter(
-        (r) =>
-          r.keystore.signer.is_owner &&
-          r.keystore.signer.ecdsa_enabled &&
-          !!connected &&
-          BigInt(r.keystore.signer.address) === BigInt(connected),
-      ),
-    identity.nullifyingSecret,
-  );
-  const ownerLeaf = ownerWitnesses.usable[0];
-  const allOwners = inspectWitnesses(
-    registry.data?.snapshot,
-    records.filter(
-      (r) => r.keystore.signer.is_owner && r.keystore.signer.ecdsa_enabled,
-    ),
-    identity.nullifyingSecret,
-  ).usable;
-  const removesLastOwner =
-    !!previous &&
-    allOwners.length === 1 &&
-    allOwners[0].epoch === previous.epoch &&
-    allOwners[0].leafIndex === previous.leafIndex;
-  const ownerWarning = removesLastOwner
-    ? !owner || !ecdsa
-      ? "Updating with these flags removes the last usable ECDSA owner. You will be unable to manage this keystore afterward."
-      : "Deleting this signer removes the last usable ECDSA owner. You will be unable to manage this keystore afterward."
-    : undefined;
+  const witnesses = inspectWitnesses(registry.data?.snapshot, recovery.leaves, identity.nullifyingSecret);
+  // Revocation writes a zero-address replacement. It is history, not a signer.
+  const signers = witnesses.usable.filter(leaf => BigInt(leaf.keystore.signer.address) !== 0n);
+  const previous = signers.find(leaf => leafId(leaf) === selected);
+  const owners = signers.filter(leaf => leaf.keystore.signer.is_owner && leaf.keystore.signer.ecdsa_enabled);
+  const ownerLeaf = owners.find(leaf => connected && BigInt(leaf.keystore.signer.address) === BigInt(connected));
   const bootstrap = registry.data?.initialNonceUsed === false;
-  const missingHistory =
-    registry.data?.initialNonceUsed === true && records.length === 0;
-  const valid =
-    isAddress(signer) &&
-    /^0x[\da-f]{64}$/i.test(vk) &&
-    /^0x[\da-f]{64}$/i.test(permission);
-  const change = (remove = false) =>
+  const missingHistory = registry.data?.initialNonceUsed === true && recovery.leaves.length === 0;
+  const canAuthorize = bootstrap
+    ? connected?.toLowerCase() === scope.wallet.toLowerCase()
+    : !!ownerLeaf;
+  const busy = registry.change.isPending || registry.resolve.isPending;
+  const blocked = busy || !registry.data || missingHistory || recovery.pending.length > 0 || !canAuthorize;
+  const removesLastOwner = !!previous && owners.length === 1 && leafId(owners[0]) === leafId(previous);
+  const losesOwner = removesLastOwner && (editor === "revoke" || !owner || !ecdsa || BigInt(previous.keystore.signer.address) !== BigInt(isAddress(signer) ? signer : zeroAddress));
+  const valid = isAddress(signer) && BigInt(signer) !== 0n && fieldHash(vk) && fieldHash(permission);
+  const error = registry.error ?? registry.change.error ?? registry.resolve.error;
+
+  useEffect(() => {
+    if (editor) {
+      editorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      editorRef.current?.focus({ preventScroll: true });
+    }
+  }, [editor, selected]);
+
+  function openEditor(action: "register" | "change" | "revoke", leaf?: KeystoreLeafRecord) {
+    registry.change.reset();
+    setConfirmed("");
+    setSelected(leaf ? leafId(leaf) : "");
+    setSigner(leaf ? signerAddress(leaf) : bootstrap ? scope.wallet : "");
+    setOwner(leaf?.keystore.signer.is_owner ?? bootstrap);
+    setEcdsa(leaf?.keystore.signer.ecdsa_enabled ?? true);
+    setVk(leaf ? toHex(BigInt(leaf.keystore.signer.auth_proof_vk_hash), { size: 32 }) : zeroHash);
+    setPermission(leaf ? toHex(BigInt(leaf.keystore.signer.permission_hash), { size: 32 }) : zeroHash);
+    setEditor(action);
+  }
+  function submit() {
+    if (blocked || !editor || (editor !== "register" && !previous)) return;
+    const action = editor;
     registry.change.mutate({
       identity,
       owner: ownerLeaf,
       previous,
-      signer: remove
-        ? {
-            address: "0x0000000000000000000000000000000000000000",
-            isOwner: false,
-            ecdsaEnabled: false,
-            authProofVkHash: zeroHash,
-            permissionHash: zeroHash,
-          }
-        : ({
-            address: (bootstrap ? scope.wallet : signer) as Address,
-            isOwner: owner,
-            ecdsaEnabled: ecdsa,
-            authProofVkHash: vk as Hex,
-            permissionHash: permission as Hex,
-          } satisfies SignerConfig),
-    });
-  return (
-    <>
-      {bootstrap && (
-        <div className="sticky-register notice">
-          Registration required · Configure your first signer below. The initial
-          signer address is your identity wallet.
-        </div>
-      )}
-      <Card className="stack">
-        <div>
-          <div className="eyebrow">02 / Registry</div>
-          <h2>Signer configuration</h2>
-          <p>
-            {registry.data?.initialNonceUsed === false
-              ? "Register your first signer to begin."
-              : registry.data?.initialNonceUsed === true
-                ? "Initial registration is used. Manage your confirmed signers below."
-                : "Loading registration status…"}
-          </p>
-        </div>
-        {!ownerLeaf &&
-          ownerWitnesses.unsupportedReasons.map((reason) => (
-            <div role="alert" className="notice" key={reason}>
-              {reason}
-            </div>
-          ))}
-        {missingHistory && (
-          <div className="notice">
-            Initial registration is already used. Import the original recovery
-            history before making registry changes.
-          </div>
-        )}
-        <label>
-          Confirmed leaf
-          <select
-            value={selected}
-            onChange={(event) => {
-              setSelected(event.target.value);
-              const r = records.find(
-                (x) => `${x.epoch}:${x.leafIndex}` === event.target.value,
-              );
-              if (r) {
-                setSigner(
-                  r.keystore.signer.address.startsWith("0x")
-                    ? r.keystore.signer.address
-                    : `0x${BigInt(r.keystore.signer.address).toString(16).padStart(40, "0")}`,
-                );
-                setOwner(r.keystore.signer.is_owner);
-                setEcdsa(r.keystore.signer.ecdsa_enabled);
-                setVk(
-                  `0x${BigInt(r.keystore.signer.auth_proof_vk_hash).toString(16).padStart(64, "0")}`,
-                );
-                setPermission(
-                  `0x${BigInt(r.keystore.signer.permission_hash).toString(16).padStart(64, "0")}`,
-                );
-              }
-            }}
-          >
-            <option value="">New signer</option>
-            {records.map((r) => (
-              <option
-                key={`${r.epoch}:${r.leafIndex}`}
-                value={`${r.epoch}:${r.leafIndex}`}
-              >
-                Epoch {r.epoch}, leaf {r.leafIndex}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Signer address
-          <Input
-            disabled={bootstrap}
-            value={bootstrap ? scope.wallet : signer}
-            onChange={(e) => setSigner(e.target.value)}
-          />
-        </label>
-        <div className="row">
-          <label>
-            <input
-              type="checkbox"
-              checked={owner}
-              onChange={(e) => setOwner(e.target.checked)}
-            />
-            Owner
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={ecdsa}
-              onChange={(e) => setEcdsa(e.target.checked)}
-            />
-            ECDSA
-          </label>
-        </div>
-        <label>
-          Verification key hash
-          <Input value={vk} onChange={(e) => setVk(e.target.value)} />
-        </label>
-        <label>
-          Permission hash
-          <Input
-            value={permission}
-            onChange={(e) => setPermission(e.target.value)}
-          />
-        </label>
-        {ownerWarning && (
-          <div role="alert" className="notice">
-            {ownerWarning}
-          </div>
-        )}
-        {registry.change.isPending && (
-          <div className="notice" role="status" aria-live="polite">
-            <strong>{registry.phase}</strong>
-            <p>
-              {Math.floor(registry.elapsed / 60)}m {registry.elapsed % 60}s
-              elapsed.
-            </p>
-            {registry.submittedHash ? (
-              <p>Transaction submitted: {registry.submittedHash}</p>
-            ) : (
-              <p>
-                No transaction has been submitted yet. Browser proof generation
-                can take several minutes. Keep this tab open.
-              </p>
-            )}
-          </div>
-        )}
-        <div className="row">
-          <Button
-            disabled={
-              missingHistory ||
-              !valid ||
-              !registry.data ||
-              registry.change.isPending ||
-              recovery.pending.length > 0
-            }
-            onClick={() => change()}
-          >
-            {registry.change.isPending
-              ? "Working…"
-              : previous
-                ? "Update signer"
-                : "Register signer"}
-          </Button>
-          <Button
-            variant="outline"
-            disabled={
-              !previous ||
-              !registry.data ||
-              registry.change.isPending ||
-              recovery.pending.length > 0
-            }
-            onClick={() => change(true)}
-          >
-            Delete signer
-          </Button>
-          <Button variant="outline" onClick={() => registry.refetch()}>
-            Refresh
-          </Button>
-        </div>
-        {(recovery.pending.length > 0 || recovery.drafts.length > 0) && (
-          <div className="notice">
-            Registry drafts are retained in recovery. Check receipts to
-            reconcile confirmed writes. Drafts with an unused nonce and no
-            matching event are archived; recheck if a wallet transaction
-            confirms later.
-            <Button
-              variant="outline"
-              disabled={registry.resolve.isPending}
-              onClick={() => registry.resolve.mutate()}
-            >
-              Resolve pending receipts
-            </Button>
-          </div>
-        )}
-        {(registry.error ||
-          registry.change.error ||
-          registry.resolve.error) && (
-          <div role="alert" className="notice">
-            {errorText(
-              registry.error ?? registry.change.error ?? registry.resolve.error,
-            )}
-          </div>
-        )}
-        {registry.change.data && (
-          <div className="mono">Confirmed {registry.change.data}</div>
-        )}
-      </Card>
-      <AccountsPanel
-        scope={scope}
-        identity={identity}
-        snapshot={registry.data?.snapshot}
-      />
-    </>
-  );
+      signer: action === "revoke"
+        ? { address: zeroAddress, isOwner: false, ecdsaEnabled: false, authProofVkHash: zeroHash, permissionHash: zeroHash }
+        : { address: (bootstrap ? scope.wallet : signer) as Address, isOwner: owner, ecdsaEnabled: ecdsa, authProofVkHash: vk as Hex, permissionHash: permission as Hex } satisfies SignerConfig,
+    }, { onSuccess: () => {
+      setEditor(null);
+      setSelected("");
+      setConfirmed(action === "revoke" ? "Signer revoked." : action === "change" ? "Signer updated. The list is up to date." : "Signer registered and added to your keystore.");
+    } });
+  }
+
+  return <section className="panel signers-panel" aria-labelledby="signers-title">
+    <div className="signers-heading">
+      <div><div className="eyebrow">Keystore access</div><h2 id="signers-title">Signers</h2><p>Control who can authorize your accounts.</p></div>
+      <div className="row">
+        <Button variant="outline" size="sm" aria-label="Refresh signers" disabled={busy || registry.isFetching} onClick={() => registry.refetch()}><RefreshCw size={15} aria-hidden="true" /></Button>
+        <Button disabled={busy || !registry.data || !!editor || recovery.pending.length > 0} onClick={() => openEditor("register")}><Plus size={16} aria-hidden="true" /> Register new signer</Button>
+      </div>
+    </div>
+    {bootstrap && <div className="notice signer-notice">Register your first signer to get started. Its address is your identity wallet; keep Owner and ECDSA enabled to manage your keystore.</div>}
+    {missingHistory && <div role="alert" className="notice signer-notice">This keystore is already registered. Import its recovery history below to restore the signer list.</div>}
+    {!canAuthorize && !registry.isPending && !missingHistory && <div className="notice signer-notice">{bootstrap ? `Connect ${scope.wallet} to register your first signer.` : "Connect an active ECDSA owner wallet to register, change, or revoke signers."}</div>}
+    {witnesses.unsupportedReasons.map(reason => <div role="alert" className="notice signer-notice" key={reason}>{reason}</div>)}
+    <div className="signer-table-scroll">
+      <table className="signer-table" aria-label="Keystore signers" aria-busy={registry.isFetching}>
+        <thead><tr><th scope="col">Signer address</th><th scope="col">Permissions</th><th scope="col">Role</th><th scope="col">Actions</th></tr></thead>
+        <tbody>
+          {signers.map(leaf => <tr key={leafId(leaf)}>
+            <td><code className="signer-address">{signerAddress(leaf)}</code><div className="signer-detail">{leaf.keystore.signer.ecdsa_enabled ? "ECDSA" : "Custom proof"}{connected && BigInt(connected) === BigInt(leaf.keystore.signer.address) ? " · Connected wallet" : ""}</div></td>
+            <td><span className="permission-label">{leaf.keystore.signer.is_owner ? "Full access" : BigInt(leaf.keystore.signer.permission_hash) === 0n ? "No execution permission" : "Custom permission"}</span>
+              {BigInt(leaf.keystore.signer.permission_hash) !== 0n && <code className="permission-hash" title="Registered permission hash">{toHex(BigInt(leaf.keystore.signer.permission_hash), { size: 32 })}</code>}
+            </td>
+            <td><span className={`role-badge${leaf.keystore.signer.is_owner ? " owner" : ""}`}>{leaf.keystore.signer.is_owner && <ShieldCheck size={12} aria-hidden="true" />}{leaf.keystore.signer.is_owner ? "Owner" : "Signer"}</span></td>
+            <td><div className="signer-actions"><Button variant="outline" size="sm" disabled={blocked} onClick={() => openEditor("change", leaf)} aria-label={`Change signer ${signerAddress(leaf)}`}><Pencil size={13} aria-hidden="true" /> Change</Button>
+              <Button variant="outline" size="sm" className="danger-action" disabled={blocked} onClick={() => openEditor("revoke", leaf)} aria-label={`Revoke signer ${signerAddress(leaf)}`}><Trash2 size={13} aria-hidden="true" /> Revoke</Button></div></td>
+          </tr>)}
+          {!signers.length && <tr><td colSpan={4} className="signers-empty">{registry.isPending ? "Loading signers…" : registry.error ? "Could not load signers. Try refreshing." : missingHistory ? "Restore your recovery file to see your signers." : "No active signers. Register a signer to authorize your accounts."}</td></tr>}
+        </tbody>
+      </table>
+    </div>
+    {editor && <div className="signer-editor stack" ref={editorRef} tabIndex={-1} role="region" aria-label={editor === "revoke" ? "Revoke signer" : editor === "change" ? "Change signer" : "Register new signer"}>
+      <div className="editor-heading"><h3>{editor === "revoke" ? "Revoke signer" : editor === "change" ? "Change signer" : "Register new signer"}</h3><button type="button" className="copy-address" aria-label="Close signer form" disabled={busy} onClick={() => setEditor(null)}><X size={18} /></button></div>
+      {editor === "revoke" ? <p>Revoke access for <code className="mono">{signer}</code>? This signer will no longer be able to authorize your accounts.</p> : <>
+        <label>Signer address<Input value={bootstrap ? scope.wallet : signer} disabled={busy || bootstrap} placeholder="0x…" spellCheck={false} onChange={event => setSigner(event.target.value)} /></label>
+        <div className="row signer-flags"><label><input type="checkbox" checked={owner} disabled={busy} onChange={event => setOwner(event.target.checked)} /> Owner</label><label><input type="checkbox" checked={ecdsa} disabled={busy} onChange={event => setEcdsa(event.target.checked)} /> ECDSA</label></div>
+        <p className="field-help">Owners can manage signers and authorize transactions. Other signers need a custom permission.</p>
+        <div className="signer-hash-fields"><label>Permission hash<Input value={permission} disabled={busy} spellCheck={false} onChange={event => setPermission(event.target.value)} /><span className="field-help">Use a zero hash for an unrestricted owner.</span></label>
+          <label>Verification key hash<Input value={vk} disabled={busy} spellCheck={false} onChange={event => setVk(event.target.value)} /><span className="field-help">Use a zero hash for ECDSA signing.</span></label></div>
+        {!valid && signer && <p role="alert" className="field-help">Enter a nonzero Ethereum address and 32-byte hashes smaller than the circuit field.</p>}
+      </>}
+      {losesOwner && <div role="alert" className="notice">{editor === "revoke" || !owner || !ecdsa ? "This removes the last usable ECDSA owner. You will be unable to manage this keystore afterward." : "This changes the last ECDSA owner address. Make sure you control the new wallet to keep managing your keystore."}</div>}
+      {editor !== "register" && !previous && <div role="alert" className="notice">This signer is no longer active. Close the form and refresh the list.</div>}
+      <div className="row"><Button className={editor === "revoke" ? "danger-button" : undefined} disabled={blocked || (editor !== "revoke" && !valid) || (editor !== "register" && !previous)} onClick={submit}>{busy ? "Working…" : editor === "revoke" ? "Confirm revoke" : editor === "change" ? "Save changes" : "Register signer"}</Button><Button variant="outline" disabled={busy} onClick={() => setEditor(null)}>Cancel</Button></div>
+    </div>}
+    {registry.change.isPending && <div className="notice signer-notice" role="status" aria-live="polite"><strong>{registry.phase}</strong><p>{Math.floor(registry.elapsed / 60)}m {registry.elapsed % 60}s elapsed.</p>{registry.submittedHash ? <p className="mono">Transaction submitted: {registry.submittedHash}</p> : <p>Browser proof generation can take several minutes. Keep this tab open.</p>}</div>}
+    {(recovery.pending.length > 0 || recovery.drafts.length > 0) && <div className="notice signer-notice"><p>Submitted signer transactions are checked automatically. If a transaction was interrupted, recheck its receipt to restore the confirmed signer.</p><Button variant="outline" disabled={busy} onClick={() => registry.resolve.mutate()}>Check pending receipts</Button></div>}
+    {error && <div role="alert" className="notice signer-notice">{errorText(error)}</div>}
+    {confirmed && <div role="status" className="transaction-status signer-notice">{confirmed}<span className="backup-reminder">Export an updated recovery file below.</span></div>}
+  </section>;
 }

@@ -182,7 +182,9 @@ export async function loadRegistry(
 ): Promise<RegistrySnapshot> {
   if (!isAddress(config.address, { strict: false }) || config.fromBlock < 0n)
     throw new Error("Invalid registry configuration");
-  const blockNumber = config.blockNumber ?? (await client.getBlockNumber());
+  // A receipt may have arrived since the client's last cached head. Include it
+  // when rebuilding active signers immediately after a registry transaction.
+  const blockNumber = config.blockNumber ?? (await client.getBlockNumber({ cacheTime: 0 }));
   if (blockNumber < config.fromBlock)
     throw new Error("Registry deployment block is after the pinned block");
   const chainId = await client.getChainId();

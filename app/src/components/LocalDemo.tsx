@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useAccount } from "wagmi";
 import { Button } from "./button";
 
 export function LocalDemo() {
+  const queryClient = useQueryClient();
   const { address } = useAccount();
   const [recipient, setRecipient] = useState("");
   const [status, setStatus] = useState("");
@@ -19,6 +21,7 @@ export function LocalDemo() {
       if (!response.ok)
         throw new Error("Faucet unavailable. Check the address and retry.");
       setStatus("Address funded with local test ETH.");
+      await queryClient.invalidateQueries({ queryKey: ["account-balance"] });
     } catch (error) {
       setStatus(
         error instanceof Error ? error.message : "Faucet request failed.",

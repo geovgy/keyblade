@@ -1,9 +1,10 @@
-import { savedReplacement } from "./registryRecovery";
+import { confirmedRegistryLeaf, savedReplacement } from "./registryRecovery";
 import { useMemo, useState, useEffect } from "react";
-import { createPublicClient, encodeFunctionData, http, parseEventLogs, type Address } from "viem";
+import { createPublicClient, encodeFunctionData, http, TransactionReceiptNotFoundError, type Address } from "viem";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useWalletClient, useSwitchChain } from "wagmi";
 import { config } from "../lib/config";
+import { rollupChain } from "../lib/wallet";
 import {
   loadRegistry,
   nextNonce,
@@ -32,7 +33,7 @@ export const registryQueryKey = (scope?: RecoveryScope) => [
 ];
 export function useRegistry(scope?: RecoveryScope) {
   const client = useMemo(
-    () => createPublicClient({ transport: http(config.rollupRpc) }),
+    () => createPublicClient({ chain: rollupChain, transport: http(config.rollupRpc) }),
     [],
   );
   const queryClient = useQueryClient();
@@ -54,6 +55,23 @@ export function useRegistry(scope?: RecoveryScope) {
         throw new Error("Registry configuration missing");
       if ((await client.getChainId()) !== scope.chainId)
         throw new Error("RollupX RPC chain mismatch");
+      // Recover receipts after a reload or a confirmation timeout, without a manual refresh.
+      const saved = readRecovery(scope);
+      if (saved.identity) for (const pending of saved.pending) {
+        if (!pending.txHash) continue;
+        try {
+          const receipt = await client.getTransactionReceipt({ hash: pending.txHash });
+          if (receipt.status === "reverted") {
+            const latest = readRecovery(scope);
+            latest.pending = latest.pending.filter(write => write.id !== pending.id);
+            saveRecovery(latest);
+          } else {
+            appendConfirmedLeaf(scope, confirmedRegistryLeaf(scope, saved.identity, pending, receipt), pending.id);
+          }
+        } catch (error) {
+          if (!(error instanceof TransactionReceiptNotFoundError)) throw error;
+        }
+      }
       const snapshot = await loadRegistry(client, {
         address: scope.registry as Address,
         fromBlock: config.deploymentStartBlock,
@@ -91,6 +109,7 @@ export function useRegistry(scope?: RecoveryScope) {
       };
     },
     refetchOnWindowFocus: false,
+    refetchInterval: query => query.state.data?.recovery.pending.some(write => write.txHash) ? 5_000 : false,
   });
   const change = useMutation({
     mutationFn: async (input: {
@@ -178,27 +197,9 @@ export function useRegistry(scope?: RecoveryScope) {
         throw new Error(
           "Registry transaction reverted; pending recovery retained",
         );
-      const events = parseEventLogs({
-        abi: registryAbi,
-        logs: receipt.logs,
-        eventName: "AccountSet",
-      });
-      const event = events.find(
-        (e) =>
-          e.address.toLowerCase() === scope.registry.toLowerCase() &&
-          e.args.registryLeaf === prepared.entry.registryLeaf &&
-          e.args.nonceNullifier === prepared.entry.nonceNullifier,
-      );
-      if (!event)
-        throw new Error("Registry event missing; pending recovery retained");
       appendConfirmedLeaf(
         scope,
-        {
-          ...draft,
-          epoch: String(event.args.epoch),
-          leafIndex: String(event.args.registryIndex),
-          txHash,
-        },
+        confirmedRegistryLeaf(scope, input.identity, { id, record: draft, txHash }, receipt),
         id,
       );
       return txHash;
@@ -243,28 +244,9 @@ export function useRegistry(scope?: RecoveryScope) {
             saveRecovery(latest);
             continue;
           }
-          const event = parseEventLogs({
-            abi: registryAbi,
-            logs: receipt.logs,
-            eventName: "AccountSet",
-          }).find(
-            (e) =>
-              e.address.toLowerCase() === scope.registry.toLowerCase() &&
-              e.args.nonceNullifier === expected &&
-              e.args.registryLeaf === BigInt(pending.record.registryLeaf),
-          );
-          if (!event)
-            throw new Error(
-              "Confirmed receipt does not contain the expected registry write",
-            );
           appendConfirmedLeaf(
             scope,
-            {
-              ...pending.record,
-              epoch: String(event.args.epoch),
-              leafIndex: String(event.args.registryIndex),
-              txHash: pending.txHash,
-            },
+            confirmedRegistryLeaf(scope, data.identity, pending, receipt),
             pending.id,
           );
         } else {
