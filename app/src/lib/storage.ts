@@ -8,6 +8,7 @@ import {
   type KeystoreLeafRecord,
 } from "./keystore";
 import { restorePending, type PendingOperation, type AARecord } from "./aa";
+import { mergePasskeys, type PasskeyCredential } from "./passkey";
 export type RecoveryScope = {
   chainId: number;
   registry: string;
@@ -27,6 +28,7 @@ export type RecoveryData = {
   drafts: PendingWrite[];
   leaves: KeystoreLeafRecord[];
   accounts: SavedStealthAccount[];
+  passkeys: PasskeyCredential[];
   operations: {
     factory: string;
     implementation: string;
@@ -65,6 +67,7 @@ export const emptyRecovery = (scope: RecoveryScope): RecoveryData => ({
   pending: [],
   drafts: [],
   accounts: [],
+  passkeys: [],
   operations: [],
 });
 export function readRecovery(scope: RecoveryScope): RecoveryData {
@@ -126,6 +129,9 @@ export function parseRecovery(raw: string, scope: RecoveryScope): RecoveryData {
     )
       throw new Error();
     data.operations ??= [];
+    data.passkeys ??= [];
+    if (!Array.isArray(data.passkeys)) throw new Error();
+    data.passkeys = mergePasskeys([], data.passkeys);
     if (!Array.isArray(data.operations)) throw new Error();
     for (const op of data.operations) {
       if (!isAddress(op.factory) || !isAddress(op.implementation))
@@ -182,6 +188,11 @@ export function appendConfirmedLeaf(
 export function savePendingWrite(scope: RecoveryScope, pending: PendingWrite) {
   const data = readRecovery(scope);
   data.pending = [...data.pending.filter((p) => p.id !== pending.id), pending];
+  saveRecovery(data);
+}
+export function savePasskey(scope: RecoveryScope, credential: PasskeyCredential) {
+  const data = readRecovery(scope);
+  data.passkeys = mergePasskeys(data.passkeys, [credential]);
   saveRecovery(data);
 }
 export function saveStealthAccount(
@@ -291,6 +302,7 @@ export function importRecovery(data: RecoveryData) {
         ),
     ),
     accounts: [...accounts.values()],
+    passkeys: mergePasskeys(current.passkeys, data.passkeys),
     operations: [...operations.values()],
   });
 }

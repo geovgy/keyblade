@@ -12,6 +12,8 @@ import {
 import { UserOperationReceiptNotFoundError } from "viem/account-abstraction";
 import { config } from "../lib/config";
 import { executionChain } from "../lib/wallet";
+import { credentialForSigner } from "../lib/passkey";
+import { provePasskey } from "../lib/webauthn";
 import { accountAbi, entryPointAbi } from "../lib/abi";
 import {
   createAAService,
@@ -47,6 +49,7 @@ type ExecutionInput = {
   data: Hex;
   permission: Hex;
   sponsor: boolean;
+  authMode?: "ecdsa" | "passkey";
 };
 
 export function useAccounts(
@@ -131,14 +134,17 @@ export function useAccounts(
     void queryClient.invalidateQueries({ queryKey: ["account-balance", pending.chainId, config.executionRpc, pending.operation.sender.toLowerCase()] });
   }
   async function request(input: ExecutionInput): Promise<ExecuteRequest> {
-    if (!service || !wallet || !snapshot || !config.executionChainId)
+    if (!service || !snapshot || !config.executionChainId)
       throw new Error("Account service or snapshot unavailable");
-    if (
+    const passkeyMode = (input.authMode ?? (input.leaf.keystore.signer.ecdsa_enabled ? "ecdsa" : "passkey")) === "passkey";
+    const credential = passkeyMode ? credentialForSigner(readRecovery(scope).passkeys, input.leaf.keystore.signer, window.location.hostname) : undefined;
+    if (passkeyMode && !credential) throw new Error("Restore the selected passkey’s credential metadata from recovery");
+    if (!passkeyMode && (!wallet || !input.leaf.keystore.signer.ecdsa_enabled ||
       BigInt(input.leaf.keystore.signer.address) !==
       BigInt(wallet.account.address)
-    )
+    ))
       throw new Error("Connect the wallet for the selected ECDSA signer");
-    await switchChainAsync({ chainId: config.executionChainId });
+    if (!passkeyMode) await switchChainAsync({ chainId: config.executionChainId });
     const fresh = await loadRegistry(
       createPublicClient({ transport: http(config.rollupRpc) }),
       {
@@ -159,22 +165,22 @@ export function useAccounts(
       ownerLeaf: input.leaf,
       rootsHash,
       authorize: async (context) => {
-        setStage(
-          context.stage === "estimate"
+        const label = context.stage === "estimate"
             ? "1 / 2 · Sign and prove for gas estimation"
-            : "2 / 2 · Sign and prove final operation",
-        );
-        const signature = await wallet.signTypedData({
+            : "2 / 2 · Sign and prove final operation";
+        setStage(label);
+        const auth = credential ? { authProof: await provePasskey(credential, context.userOpHash, step => setStage(`${label} · ${step}`)) } : { signature: await wallet!.signTypedData({
           ...context.typedData,
-          account: wallet.account,
-        });
+          account: wallet!.account,
+        }) };
+        setStage(`${label} · Proving account authorization…`);
         const proof = await prepareAuthorization({
           snapshot: fresh,
           leaf: input.leaf,
           secret: identity.nullifyingSecret,
           blinding: input.record.blinding,
           digest: context.userOpHash,
-          signature,
+          ...auth,
         });
         return {
           proof: toHex(proof.proof),
@@ -299,11 +305,13 @@ export function useAccounts(
       leaf,
       sponsor,
       permission,
+      authMode,
     }: {
       pending: PendingOperation;
       leaf: KeystoreLeafRecord;
       sponsor: boolean;
       permission: Hex;
+      authMode?: "ecdsa" | "passkey";
     }) => {
       if (!service || !config.executionChainId || !config.entryPoint)
         throw new Error("Execution configuration missing");
@@ -343,6 +351,7 @@ export function useAccounts(
         data,
         permission,
         sponsor,
+        authMode,
       });
       return submit(await service.reprepare(restored, input));
     },

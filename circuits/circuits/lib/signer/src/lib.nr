@@ -57,7 +57,7 @@ impl Signer {
                 p.vk_hash == self.auth_proof_vk_hash,
                 "auth proof verification key hash mismatch",
             );
-            p.verify([hashed_msg_hi, hashed_msg_lo]);
+            p.verify([hashed_msg_hi, hashed_msg_lo, self.address]);
         }
         (hashed_msg_hi, hashed_msg_lo)
     }

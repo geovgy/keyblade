@@ -30,6 +30,7 @@ import {
   type SignerConfig,
 } from "./keystore";
 import { Prover, emptyInput } from "./prover";
+import { PASSKEY_VK_HASH, isPasskeySigner, type RecursiveAuthProof } from "./passkey";
 
 export type AccountSetLog = {
   epoch: bigint;
@@ -285,9 +286,9 @@ function assertSnapshot(snapshot: RegistrySnapshot) {
     throw new Error("Invalid registry snapshot chain or address");
   field(snapshot.currentEpoch, "Current epoch");
 }
-function assertSigningLeaf(leaf: KeystoreLeafRecord, account?: bigint) {
-  if (!leaf.keystore.signer.ecdsa_enabled)
-    throw new Error("This signer does not allow ECDSA authorization");
+function assertSigningLeaf(leaf: KeystoreLeafRecord, account?: bigint, passkey = false) {
+  if (passkey ? !isPasskeySigner(leaf.keystore.signer) : !leaf.keystore.signer.ecdsa_enabled)
+    throw new Error(passkey ? "This signer does not allow passkey authorization" : "This signer does not allow ECDSA authorization");
   if (account !== undefined && accountAddress(leaf.keystore) !== account)
     throw new Error("Signer belongs to another keystore account");
 }
@@ -297,17 +298,27 @@ export type AuthorizationOptions = {
   secret: string;
   blinding: string;
   digest: Hex;
-  signature: Hex;
+  signature?: Hex;
+  authProof?: RecursiveAuthProof;
 };
+async function signingInputs(circuit: CompiledCircuit, digest: Hex, signer: string, signature?: Hex, authProof?: RecursiveAuthProof) {
+  if (!!signature === !!authProof) throw new Error("Provide exactly one signature or passkey proof");
+  if (authProof && (BigInt(authProof.vk_hash) !== BigInt(PASSKEY_VK_HASH) || authProof.vk.length !== 115 || authProof.proof.length !== 458))
+    throw new Error("Invalid passkey authorization proof");
+  return {
+    signature: signature ? await signatureWitness(digest, signature, toHex(BigInt(signer), { size: 20 })) : emptyInput(circuit, "signature"),
+    auth_proof: authProof ? { _is_some: true, _value: authProof } : emptyInput(circuit, "auth_proof"),
+  };
+}
 export async function buildAuthorizationInputs(
   options: AuthorizationOptions,
   circuit: CompiledCircuit,
 ) {
-  const { snapshot, leaf, secret, blinding, digest, signature } = options;
+  const { snapshot, leaf, secret, blinding, digest, signature, authProof } = options;
   assertSnapshot(snapshot);
   assertDigest(digest);
   field(blinding, "Blinding");
-  assertSigningLeaf(leaf);
+  assertSigningLeaf(leaf, undefined, !!authProof);
   const authorization = snapshot.state.witness(leaf, secret);
   const trees = snapshot.state.epoch(leaf.epoch);
   return {
@@ -318,12 +329,7 @@ export async function buildAuthorizationInputs(
     blinding,
     nullifying_secret: secret,
     authorization,
-    signature: await signatureWitness(
-      digest,
-      signature,
-      toHex(BigInt(leaf.keystore.signer.address), { size: 20 }),
-    ),
-    auth_proof: emptyInput(circuit, "auth_proof"),
+    ...await signingInputs(circuit, digest, leaf.keystore.signer.address, signature, authProof),
   };
 }
 export async function prepareAuthorization(options: AuthorizationOptions) {
@@ -345,7 +351,8 @@ export type RegistryChangeOptions = {
   nonce: bigint;
   owner?: KeystoreLeafRecord;
   previous?: KeystoreLeafRecord;
-  signTypedData: (data: ReturnType<typeof configTypedData>) => Promise<Hex>;
+  signTypedData?: (data: ReturnType<typeof configTypedData>) => Promise<Hex>;
+  signAuthProof?: (digest: Hex) => Promise<RecursiveAuthProof>;
 };
 export async function buildRegistryChangeInputs(
   options: RegistryChangeOptions,
@@ -376,7 +383,7 @@ export async function buildRegistryChangeInputs(
   if (owner) {
     if (!owner.keystore.signer.is_owner)
       throw new Error("Signer must be an owner");
-    assertSigningLeaf(owner, account);
+    assertSigningLeaf(owner, account, !!options.signAuthProof);
   }
   if (previous && accountAddress(previous.keystore) !== account)
     throw new Error("Previous leaf belongs to another keystore account");
@@ -420,7 +427,10 @@ export async function buildRegistryChangeInputs(
   );
   const digest = hashTypedData(data),
     domain = domainSeparator({ domain: data.domain });
-  const signature = await options.signTypedData(data);
+  if (nonce === 0n && options.signAuthProof) throw new Error("Bootstrap requires the identity wallet");
+  if (!!options.signTypedData === !!options.signAuthProof) throw new Error("Select one owner authorization method");
+  const signature = options.signTypedData ? await options.signTypedData(data) : undefined;
+  const authProof = options.signAuthProof ? await options.signAuthProof(digest) : undefined;
   const inputs = {
     chain_id: String(snapshot.chainId),
     auth_tree_epoch: String(authEpoch),
@@ -441,14 +451,7 @@ export async function buildRegistryChangeInputs(
     previous: { ...previousInput, registry_size: String(prior.registry.size) },
     previous_nonce_proof:
       previousNonceProof ?? emptyInput(circuit, "previous_nonce_proof"),
-    signature: await signatureWitness(
-      digest,
-      signature,
-      nonce === 0n
-        ? identity.ethAddress
-        : toHex(BigInt(owner!.keystore.signer.address), { size: 20 }),
-    ),
-    auth_proof: emptyInput(circuit, "auth_proof"),
+    ...await signingInputs(circuit, digest, nonce === 0n ? identity.ethAddress : owner!.keystore.signer.address, signature, authProof),
   };
   const expectedPublicInputs = [
     BigInt(snapshot.chainId),

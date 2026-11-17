@@ -1,0 +1,8 @@
+{
+  "circuit": "passkey_auth",
+  "noirVersion": "1.0.0",
+  "backendVersion": "6.0.0",
+  "verifierTarget": "noir-recursive",
+  "bytecodeHash": "95189ce235e1510c975c602319c756c3a4418618a0e511634b230b303ead47c7",
+  "vkHash": "0x1e9f316bb043b4c1df4d258cdc49173e638b7069fa570501908cf4759b86d228"
+}

@@ -2,9 +2,10 @@
   "name": "circuits",
   "private": true,
   "scripts": {
-    "build": "set -e; for f in circuits/main/*; do if [ -d \"$f\" ]; then (cd \"$f\" && nargo compile); fi; done",
+    "build": "set -e; for f in circuits/main/*; do if [ -f \"$f/Nargo.toml\" ]; then (cd \"$f\" && nargo compile); fi; done",
     "export-app": "mkdir -p ../app/artifacts/circuits && for f in circuits/main/*; do if [ -d \"$f\" ]; then (cd \"$f\" && cp ./target/$(basename \"$f\").json ../../../app/artifacts/circuits/$(basename \"$f\").json); fi; done",
-    "export-contracts": "bun run build && bun run scripts/generate-solidity-verifiers.ts"
+    "export-contracts": "bun run build && bun run scripts/generate-solidity-verifiers.ts",
+    "passkey-vk": "bun run scripts/generate-passkey-vk.ts"
   },
   "dependencies": {
     "@aztec-foundation/bb.js": "6.0.0",

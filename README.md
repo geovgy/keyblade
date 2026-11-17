@@ -16,7 +16,7 @@ cp app/.env.example app/.env.local
 bun run app
 ```
 
-The app copies compiled circuits into `app/public/circuits` before development and production builds. The generated files remain untracked. Its prover uses Noir 1.0.0 and Barretenberg 6.0.0 with the `evm` verifier target to match the checked-in ZK Honk verifiers.
+The app copies compiled circuits into `app/public/circuits` before development and production builds. The generated files remain untracked. Its prover uses Noir 1.0.0 and Barretenberg 6.0.0 with the `evm` verifier target to match the checked-in ZK Honk verifiers. The bundled [passkey authorization circuit](circuits/circuits/main/passkey_auth/README.md) uses `noir-recursive`; its VK hash is available when registering a signer.
 
 ```sh
 bun run test:app

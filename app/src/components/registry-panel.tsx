@@ -5,8 +5,10 @@ import { isAddress, toHex, zeroAddress, zeroHash, type Address, type Hex } from 
 import { errorText } from "../lib/errors";
 import { inspectWitnesses } from "../hooks/witnesses";
 import type { useRegistry } from "../hooks/useRegistry";
-import { readRecovery, type RecoveryScope } from "../lib/storage";
+import { readRecovery, savePasskey, type RecoveryScope } from "../lib/storage";
 import { FIELD, type KeystoreIdentity, type KeystoreLeafRecord, type SignerConfig } from "../lib/keystore";
+import { PASSKEY_VK_HASH, credentialForSigner, mergePasskeys, type PasskeyCredential } from "../lib/passkey";
+import { enrollPasskey } from "../lib/webauthn";
 import { Button } from "./button";
 import { Input } from "./input";
 
@@ -26,6 +28,12 @@ export function RegistryPanel({ scope, identity, registry }: {
   const [owner, setOwner] = useState(false);
   const [ecdsa, setEcdsa] = useState(true);
   const [vk, setVk] = useState<string>(zeroHash);
+  const [auth, setAuth] = useState<"none" | "passkey" | "custom">("none");
+  const [credentialId, setCredentialId] = useState("");
+  const [created, setCreated] = useState<PasskeyCredential>();
+  const [enrolling, setEnrolling] = useState(false);
+  const [passkeyError, setPasskeyError] = useState("");
+  const [ownerChoice, setOwnerChoice] = useState("");
   const [permission, setPermission] = useState<string>(zeroHash);
   const [confirmed, setConfirmed] = useState("");
   const editorRef = useRef<HTMLDivElement>(null);
@@ -34,18 +42,30 @@ export function RegistryPanel({ scope, identity, registry }: {
   // Revocation writes a zero-address replacement. It is history, not a signer.
   const signers = witnesses.usable.filter(leaf => BigInt(leaf.keystore.signer.address) !== 0n);
   const previous = signers.find(leaf => leafId(leaf) === selected);
-  const owners = signers.filter(leaf => leaf.keystore.signer.is_owner && leaf.keystore.signer.ecdsa_enabled);
-  const ownerLeaf = owners.find(leaf => connected && BigInt(leaf.keystore.signer.address) === BigInt(connected));
+  const passkeys = mergePasskeys(readRecovery(scope).passkeys, created ? [created] : []);
+  const credentialKey = (credential: PasskeyCredential) => `${credential.rpId}:${credential.id}`;
+  const selectedCredential = passkeys.find(c => credentialKey(c) === credentialId);
+  const owners = signers.filter(leaf => leaf.keystore.signer.is_owner && (leaf.keystore.signer.ecdsa_enabled || credentialForSigner(passkeys, leaf.keystore.signer, window.location.hostname)));
+  const ownerChoices = owners.flatMap(leaf => [
+    ...(leaf.keystore.signer.ecdsa_enabled ? [{ id: `${leafId(leaf)}:ecdsa`, leaf, passkey: undefined as PasskeyCredential | undefined, label: `Wallet · ${signerAddress(leaf)}` }] : []),
+    ...(credentialForSigner(passkeys, leaf.keystore.signer, window.location.hostname) ? [{ id: `${leafId(leaf)}:passkey`, leaf, passkey: credentialForSigner(passkeys, leaf.keystore.signer, window.location.hostname), label: `Passkey · ${signerAddress(leaf)}` }] : []),
+  ]);
+  const chosenOwner = ownerChoices.find(c => c.id === ownerChoice) ?? ownerChoices.find(c => !c.passkey && connected && BigInt(c.leaf.keystore.signer.address) === BigInt(connected)) ?? ownerChoices.find(c => c.passkey) ?? ownerChoices[0];
+  const ownerLeaf = chosenOwner?.leaf;
   const bootstrap = registry.data?.initialNonceUsed === false;
   const missingHistory = registry.data?.initialNonceUsed === true && recovery.leaves.length === 0;
   const canAuthorize = bootstrap
     ? connected?.toLowerCase() === scope.wallet.toLowerCase()
-    : !!ownerLeaf;
-  const busy = registry.change.isPending || registry.resolve.isPending;
+    : !!chosenOwner && (!!chosenOwner.passkey || !!connected && BigInt(chosenOwner.leaf.keystore.signer.address) === BigInt(connected));
+  const busy = registry.change.isPending || registry.resolve.isPending || enrolling;
   const blocked = busy || !registry.data || missingHistory || recovery.pending.length > 0 || !canAuthorize;
+  const passkeyAddress = selectedCredential?.signerAddress ?? "";
+  const effectiveSigner = bootstrap ? scope.wallet : auth === "passkey" ? passkeyAddress : signer;
+  const effectiveEcdsa = auth === "passkey" ? false : ecdsa;
+  const effectiveVk = auth === "passkey" ? PASSKEY_VK_HASH : auth === "none" ? zeroHash : vk;
   const removesLastOwner = !!previous && owners.length === 1 && leafId(owners[0]) === leafId(previous);
-  const losesOwner = removesLastOwner && (editor === "revoke" || !owner || !ecdsa || BigInt(previous.keystore.signer.address) !== BigInt(isAddress(signer) ? signer : zeroAddress));
-  const valid = isAddress(signer) && BigInt(signer) !== 0n && fieldHash(vk) && fieldHash(permission);
+  const losesOwner = removesLastOwner && (editor === "revoke" || !owner || !(effectiveEcdsa || auth === "passkey" && selectedCredential) || BigInt(previous.keystore.signer.address) !== BigInt(isAddress(effectiveSigner) ? effectiveSigner : zeroAddress));
+  const valid = isAddress(effectiveSigner) && BigInt(effectiveSigner) !== 0n && fieldHash(effectiveVk) && fieldHash(permission) && (auth !== "none" || effectiveEcdsa) && (!bootstrap || (owner && effectiveEcdsa && auth === "none"));
   const error = registry.error ?? registry.change.error ?? registry.resolve.error;
 
   useEffect(() => {
@@ -62,25 +82,44 @@ export function RegistryPanel({ scope, identity, registry }: {
     setSigner(leaf ? signerAddress(leaf) : bootstrap ? scope.wallet : "");
     setOwner(leaf?.keystore.signer.is_owner ?? bootstrap);
     setEcdsa(leaf?.keystore.signer.ecdsa_enabled ?? true);
-    setVk(leaf ? toHex(BigInt(leaf.keystore.signer.auth_proof_vk_hash), { size: 32 }) : zeroHash);
+    const hash = leaf ? toHex(BigInt(leaf.keystore.signer.auth_proof_vk_hash), { size: 32 }) : zeroHash;
+    setVk(hash);
+    setAuth(hash === zeroHash ? "none" : hash === PASSKEY_VK_HASH ? "passkey" : "custom");
+    const credential = leaf ? credentialForSigner(passkeys, leaf.keystore.signer, window.location.hostname) : undefined;
+    setCredentialId(credential ? credentialKey(credential) : "");
+    setPasskeyError("");
     setPermission(leaf ? toHex(BigInt(leaf.keystore.signer.permission_hash), { size: 32 }) : zeroHash);
     setEditor(action);
   }
   function submit() {
-    if (blocked || !editor || (editor !== "register" && !previous)) return;
+    if (blocked || !editor || (editor !== "revoke" && !valid) || (editor !== "register" && !previous)) return;
     const action = editor;
+    if (auth === "passkey" && selectedCredential && action !== "revoke") {
+      try { savePasskey(scope, selectedCredential); }
+      catch (error) { setPasskeyError(errorText(error)); return; }
+    }
     registry.change.mutate({
       identity,
       owner: ownerLeaf,
+      passkey: bootstrap ? undefined : chosenOwner?.passkey,
       previous,
       signer: action === "revoke"
         ? { address: zeroAddress, isOwner: false, ecdsaEnabled: false, authProofVkHash: zeroHash, permissionHash: zeroHash }
-        : { address: (bootstrap ? scope.wallet : signer) as Address, isOwner: owner, ecdsaEnabled: ecdsa, authProofVkHash: vk as Hex, permissionHash: permission as Hex } satisfies SignerConfig,
+        : { address: effectiveSigner as Address, isOwner: owner, ecdsaEnabled: effectiveEcdsa, authProofVkHash: effectiveVk as Hex, permissionHash: permission as Hex } satisfies SignerConfig,
     }, { onSuccess: () => {
       setEditor(null);
       setSelected("");
       setConfirmed(action === "revoke" ? "Signer revoked." : action === "change" ? "Signer updated. The list is up to date." : "Signer registered and added to your keystore.");
     } });
+  }
+  async function createPasskey() {
+    setEnrolling(true); setPasskeyError("");
+    try {
+      const credential = await enrollPasskey(`Keystore ${scope.wallet.slice(0, 10)}`, passkeys);
+      setCreated(credential); setCredentialId(credentialKey(credential));
+      savePasskey(scope, credential);
+    } catch (error) { setPasskeyError(errorText(error)); }
+    finally { setEnrolling(false); }
   }
 
   return <section className="panel signers-panel" aria-labelledby="signers-title">
@@ -93,14 +132,15 @@ export function RegistryPanel({ scope, identity, registry }: {
     </div>
     {bootstrap && <div className="notice signer-notice">Register your first signer to get started. Its address is your identity wallet; keep Owner and ECDSA enabled to manage your keystore.</div>}
     {missingHistory && <div role="alert" className="notice signer-notice">This keystore is already registered. Import its recovery history below to restore the signer list.</div>}
-    {!canAuthorize && !registry.isPending && !missingHistory && <div className="notice signer-notice">{bootstrap ? `Connect ${scope.wallet} to register your first signer.` : "Connect an active ECDSA owner wallet to register, change, or revoke signers."}</div>}
+    {!bootstrap && !!ownerChoices.length && <label>Authorize signer changes with<select aria-label="Owner authorization" value={chosenOwner?.id ?? ""} disabled={busy} onChange={event => setOwnerChoice(event.target.value)}>{ownerChoices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}</select></label>}
+    {!canAuthorize && !registry.isPending && !missingHistory && <div className="notice signer-notice">{bootstrap ? `Connect ${scope.wallet} to register your first signer.` : "Choose a saved passkey owner or connect an active owner wallet. Import recovery metadata to use an existing passkey."}</div>}
     {witnesses.unsupportedReasons.map(reason => <div role="alert" className="notice signer-notice" key={reason}>{reason}</div>)}
     <div className="signer-table-scroll">
       <table className="signer-table" aria-label="Keystore signers" aria-busy={registry.isFetching}>
         <thead><tr><th scope="col">Signer address</th><th scope="col">Permissions</th><th scope="col">Role</th><th scope="col">Actions</th></tr></thead>
         <tbody>
           {signers.map(leaf => <tr key={leafId(leaf)}>
-            <td><code className="signer-address">{signerAddress(leaf)}</code><div className="signer-detail">{leaf.keystore.signer.ecdsa_enabled ? "ECDSA" : "Custom proof"}{connected && BigInt(connected) === BigInt(leaf.keystore.signer.address) ? " · Connected wallet" : ""}</div></td>
+            <td><code className="signer-address">{signerAddress(leaf)}</code><div className="signer-detail">{BigInt(leaf.keystore.signer.auth_proof_vk_hash) === BigInt(PASSKEY_VK_HASH) ? "Passkey" : leaf.keystore.signer.ecdsa_enabled ? "ECDSA" : "Custom proof"}{connected && BigInt(connected) === BigInt(leaf.keystore.signer.address) ? " · Connected wallet" : ""}</div></td>
             <td><span className="permission-label">{leaf.keystore.signer.is_owner ? "Full access" : BigInt(leaf.keystore.signer.permission_hash) === 0n ? "No execution permission" : "Custom permission"}</span>
               {BigInt(leaf.keystore.signer.permission_hash) !== 0n && <code className="permission-hash" title="Registered permission hash">{toHex(BigInt(leaf.keystore.signer.permission_hash), { size: 32 })}</code>}
             </td>
@@ -115,20 +155,23 @@ export function RegistryPanel({ scope, identity, registry }: {
     {editor && <div className="signer-editor stack" ref={editorRef} tabIndex={-1} role="region" aria-label={editor === "revoke" ? "Revoke signer" : editor === "change" ? "Change signer" : "Register new signer"}>
       <div className="editor-heading"><h3>{editor === "revoke" ? "Revoke signer" : editor === "change" ? "Change signer" : "Register new signer"}</h3><button type="button" className="copy-address" aria-label="Close signer form" disabled={busy} onClick={() => setEditor(null)}><X size={18} /></button></div>
       {editor === "revoke" ? <p>Revoke access for <code className="mono">{signer}</code>? This signer will no longer be able to authorize your accounts.</p> : <>
-        <label>Signer address<Input value={bootstrap ? scope.wallet : signer} disabled={busy || bootstrap} placeholder="0x…" spellCheck={false} onChange={event => setSigner(event.target.value)} /></label>
-        <div className="row signer-flags"><label><input type="checkbox" checked={owner} disabled={busy} onChange={event => setOwner(event.target.checked)} /> Owner</label><label><input type="checkbox" checked={ecdsa} disabled={busy} onChange={event => setEcdsa(event.target.checked)} /> ECDSA</label></div>
+        <label>Authorization proof<select value={auth} disabled={busy || bootstrap} onChange={event => setAuth(event.target.value as typeof auth)}><option value="none">None (ECDSA wallet)</option><option value="passkey">Passkey (P-256 / WebAuthn)</option><option value="custom">Custom verification key</option></select></label>
+        {auth === "passkey" && <div className="stack"><label>Saved passkey<select aria-label="Saved passkey" value={credentialId} disabled={busy} onChange={event => setCredentialId(event.target.value)}><option value="">Create or choose a passkey</option>{passkeys.filter(c => window.location.hostname === c.rpId || window.location.hostname.endsWith(`.${c.rpId}`)).map(c => <option key={credentialKey(c)} value={credentialKey(c)}>{c.signerAddress} · {c.rpId}</option>)}</select></label><Button variant="outline" disabled={busy} onClick={() => void createPasskey()}>{enrolling ? "Creating passkey…" : "Create passkey"}</Button><p className="field-help">Your device keeps the private key. Created passkeys remain saved for retry if registration is cancelled. Export recovery after registering.</p>{selectedCredential && <details><summary>Public key</summary><code className="permission-hash">{selectedCredential.publicKey}</code></details>}</div>}
+        <label>Signer address<Input value={effectiveSigner} disabled={busy || bootstrap || auth === "passkey"} placeholder="0x…" spellCheck={false} onChange={event => setSigner(event.target.value)} />{auth === "passkey" && <span className="field-help">Derived from the passkey public key.</span>}</label>
+        <div className="row signer-flags"><label><input type="checkbox" checked={owner} disabled={busy || bootstrap} onChange={event => setOwner(event.target.checked)} /> Owner</label><label><input type="checkbox" checked={effectiveEcdsa} disabled={busy || bootstrap || auth === "passkey"} onChange={event => setEcdsa(event.target.checked)} /> ECDSA</label></div>
         <p className="field-help">Owners can manage signers and authorize transactions. Other signers need a custom permission.</p>
         <div className="signer-hash-fields"><label>Permission hash<Input value={permission} disabled={busy} spellCheck={false} onChange={event => setPermission(event.target.value)} /><span className="field-help">Use a zero hash for an unrestricted owner.</span></label>
-          <label>Verification key hash<Input value={vk} disabled={busy} spellCheck={false} onChange={event => setVk(event.target.value)} /><span className="field-help">Use a zero hash for ECDSA signing.</span></label></div>
-        {!valid && signer && <p role="alert" className="field-help">Enter a nonzero Ethereum address and 32-byte hashes smaller than the circuit field.</p>}
+          <label>Verification key hash<Input value={effectiveVk} disabled={busy || auth !== "custom"} spellCheck={false} onChange={event => setVk(event.target.value)} /><span className="field-help">{auth === "passkey" ? "Set automatically for the bundled passkey circuit." : "Use a zero hash for ECDSA signing."}</span></label></div>
+        {!valid && effectiveSigner && <p role="alert" className="field-help">Enter a nonzero signer address and 32-byte field hashes. Enable ECDSA or select an authorization proof.</p>}
       </>}
-      {losesOwner && <div role="alert" className="notice">{editor === "revoke" || !owner || !ecdsa ? "This removes the last usable ECDSA owner. You will be unable to manage this keystore afterward." : "This changes the last ECDSA owner address. Make sure you control the new wallet to keep managing your keystore."}</div>}
+      {losesOwner && <div role="alert" className="notice">This changes the last available owner. Keep a working owner to retain access; a recovery backup cannot restore revoked access.</div>}
       {editor !== "register" && !previous && <div role="alert" className="notice">This signer is no longer active. Close the form and refresh the list.</div>}
       <div className="row"><Button className={editor === "revoke" ? "danger-button" : undefined} disabled={blocked || (editor !== "revoke" && !valid) || (editor !== "register" && !previous)} onClick={submit}>{busy ? "Working…" : editor === "revoke" ? "Confirm revoke" : editor === "change" ? "Save changes" : "Register signer"}</Button><Button variant="outline" disabled={busy} onClick={() => setEditor(null)}>Cancel</Button></div>
     </div>}
     {registry.change.isPending && <div className="notice signer-notice" role="status" aria-live="polite"><strong>{registry.phase}</strong><p>{Math.floor(registry.elapsed / 60)}m {registry.elapsed % 60}s elapsed.</p>{registry.submittedHash ? <p className="mono">Transaction submitted: {registry.submittedHash}</p> : <p>Browser proof generation can take several minutes. Keep this tab open.</p>}</div>}
     {(recovery.pending.length > 0 || recovery.drafts.length > 0) && <div className="notice signer-notice"><p>Submitted signer transactions are checked automatically. If a transaction was interrupted, recheck its receipt to restore the confirmed signer.</p><Button variant="outline" disabled={busy} onClick={() => registry.resolve.mutate()}>Check pending receipts</Button></div>}
     {error && <div role="alert" className="notice signer-notice">{errorText(error)}</div>}
+    {passkeyError && <div role="alert" className="notice signer-notice">{passkeyError}</div>}
     {confirmed && <div role="status" className="transaction-status signer-notice">{confirmed}<span className="backup-reminder">Export an updated recovery file below.</span></div>}
   </section>;
 }
