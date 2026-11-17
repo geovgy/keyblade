@@ -19,6 +19,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { getUserOperationHash } from "viem/account-abstraction";
 import { poseidon2Hash } from "@zkpassport/poseidon2";
 import {
+  ACCOUNT_PROOF_BYTE_LENGTH,
   createAAService,
   executionData,
   factoryData,
@@ -142,6 +143,7 @@ function fixture(configOverrides: Partial<AAServiceConfig> = {}) {
     receiptSuccess: true,
     receiptMissing: false,
     failSend: false,
+    failEstimate: false,
     wrongSubmittedHash: false,
     isFinal: false,
     legacyPaymaster: false,
@@ -321,14 +323,18 @@ function fixture(configOverrides: Partial<AAServiceConfig> = {}) {
           }
           case "eth_estimateUserOperationGas": {
             estimateCount++;
+            if (state.failEstimate) return error("Simulation rejected");
             expect(params[1]).toBe(ENTRY_POINT);
             const operation = params[0] as RpcOperation;
             const [signature] = decodeAbiParameters(
               honkSignatureParameters,
               operation.signature as Hex,
             );
-            // The estimate must carry the genuine preliminary authorization's shape.
-            expect(signature.proof.length).toBe(66);
+            // Every simulation, including final sponsorship checks, uses the dummy.
+            expect(signature.proof).toBe(
+              `0x${"01".repeat(ACCOUNT_PROOF_BYTE_LENGTH)}`,
+            );
+            expect(signature.nullifier).toBe(`0x${"01".repeat(32)}`);
             expect(signature.rootsHash).toBe(state.expectedRootsHash);
             const gas = {
               callGasLimit: 40000n,
@@ -461,7 +467,7 @@ type Fixture = ReturnType<typeof fixture>;
 async function record(f: Fixture) {
   return f.service.createRecord(accountAddress(leaf.keystore).toString(), 9n);
 }
-type Authorization = AuthorizationContext & { stage: "estimate" | "final" };
+type Authorization = AuthorizationContext & { stage: "final" };
 function request(
   f: Fixture,
   r: AARecord,
@@ -496,7 +502,7 @@ function request(
         ).toLowerCase(),
       ).toBe(wallet.address.toLowerCase());
       return {
-        proof: context.userOpHash,
+        proof: `0x${context.userOpHash.slice(2).repeat(ACCOUNT_PROOF_BYTE_LENGTH / 32)}`,
         isOwner: input.ownerLeaf.keystore.signer.is_owner,
         nullifier: toHex(
           poseidon2Hash([
@@ -592,22 +598,21 @@ test("account creation rejects the wrong execution RPC chain before deriving a f
   expect(f.sent).toHaveLength(0);
 });
 
-test.each([
-  ["ff", 1320n],
-  ["00", 3880n],
-  ["00ff", 2600n],
-] as const)(
-  "calldata reserve for preliminary %s bytes covers the final EIP-7623 increase",
-  async (pattern, expectedReserve) => {
+test.each(["ff", "00", "00ff"])(
+  "dummy calldata reserve covers final proof/nullifier with %s bytes",
+  async (pattern) => {
+    const expectedReserve = 1320n;
     const f = fixture(),
       r = await record(f),
       { input } = request(f, r);
     const authorize = input.authorize;
     input.authorize = async (context) => {
       const signature = await authorize(context);
-      const bytes =
-        `0x${(context.stage === "estimate" ? pattern : "ff").repeat(context.stage === "estimate" ? 64 / pattern.length : 32)}` as Hex;
-      return { ...signature, proof: bytes, nullifier: bytes };
+      return {
+        ...signature,
+        proof: `0x${pattern.repeat((ACCOUNT_PROOF_BYTE_LENGTH * 2) / pattern.length)}` as Hex,
+        nullifier: `0x${pattern.repeat(64 / pattern.length)}` as Hex,
+      };
     };
     const prepared = await f.service.prepare(input);
     expect(prepared.operation.preVerificationGas - 30000n).toBe(
@@ -647,14 +652,26 @@ test.each([
   },
 );
 
-test("real service finalizes fees and gas before final wallet authorization and submits the exact persisted operation", async () => {
+test.each([false, true])(
+  "simulation failure with sponsorship=%s never requests authorization or submits",
+  async (sponsor) => {
+    const f = fixture(),
+      r = await record(f),
+      { input, signed } = request(f, r, { sponsor });
+    f.state.failEstimate = true;
+    await expect(f.service.prepare(input)).rejects.toThrow("Simulation rejected");
+    expect(signed).toHaveLength(0);
+    expect(f.sent).toHaveLength(0);
+  },
+);
+
+test("real service simulates with a dummy proof, authorizes once after gas finalization and submits the exact persisted operation", async () => {
   const f = fixture(),
     r = await record(f),
     { input, signed } = request(f, r);
   const prepared = await f.service.prepare(input);
-  expect(signed.map((context) => context.stage)).toEqual(["estimate", "final"]);
-  expect(signed[0].userOpHash).not.toBe(signed[1].userOpHash);
-  expect(prepared.userOpHash).toBe(signed[1].userOpHash);
+  expect(signed.map((context) => context.stage)).toEqual(["final"]);
+  expect(prepared.userOpHash).toBe(signed[0].userOpHash);
   expect(prepared.operation).toMatchObject({
     sender: r.aaAddress,
     nonce: 17n,
@@ -685,10 +702,15 @@ test("real service finalizes fees and gas before final wallet authorization and 
     honkSignatureParameters,
     prepared.operation.signature,
   );
-  expect(estimateSignature.proof).toBe(signed[0].userOpHash);
-  expect(finalSignature.proof).toBe(signed[1].userOpHash);
+  expect(estimateSignature.proof).toBe(
+    `0x${"01".repeat(ACCOUNT_PROOF_BYTE_LENGTH)}`,
+  );
+  expect(finalSignature.proof).toBe(
+    `0x${signed[0].userOpHash.slice(2).repeat(ACCOUNT_PROOF_BYTE_LENGTH / 32)}`,
+  );
+  expect(finalSignature.proof).not.toBe(estimateSignature.proof);
   expect(finalSignature.nullifier).not.toBe(estimateSignature.nullifier);
-  const { signature: ignored, ...signedFields } = signed[1].operation;
+  const { signature: ignored, ...signedFields } = signed[0].operation;
   const { signature: finalBytes, ...submittedFields } = prepared.operation;
   expect(submittedFields).toEqual(signedFields);
   expect(finalBytes).not.toBe(ignored);
@@ -705,8 +727,7 @@ test("real service finalizes fees and gas before final wallet authorization and 
   );
   expect(
     f.events.indexOf("/pimlico:pimlico_getUserOperationGasPrice"),
-  ).toBeLessThan(f.events.indexOf("authorize:estimate"));
-  expect(f.events.indexOf("authorize:estimate")).toBeLessThan(
+  ).toBeLessThan(
     f.events.indexOf("/bundler:eth_estimateUserOperationGas"),
   );
   expect(
@@ -935,13 +956,12 @@ test("sponsorship final data and checked gas precede final proof, with provider 
   });
   expect(prepared.operation).not.toHaveProperty("sponsor");
   expect(prepared.operation).not.toHaveProperty("isFinal");
-  expect(signed[0].operation.paymasterData).toBe("0x0000");
-  expect(signed[1].operation.paymasterData).toBe("0x123456");
+  expect(signed).toHaveLength(1);
+  expect(signed[0].operation.paymasterData).toBe("0x123456");
   expect(rpcCalls(f, "pm_getPaymasterStubData")[0].params[3]).toEqual(context);
   expect(rpcCalls(f, "pm_getPaymasterData")[0].params[3]).toEqual(context);
   const ordering = f.events.filter((event) =>
     [
-      "authorize:estimate",
       "authorize:final",
       "/pimlico:pm_getPaymasterStubData",
       "/pimlico:pm_getPaymasterData",
@@ -950,7 +970,6 @@ test("sponsorship final data and checked gas precede final proof, with provider 
   );
   expect(ordering).toEqual([
     "/pimlico:pm_getPaymasterStubData",
-    "authorize:estimate",
     "/bundler:eth_estimateUserOperationGas",
     "/pimlico:pm_getPaymasterData",
     "/bundler:eth_estimateUserOperationGas",
@@ -995,7 +1014,7 @@ test.each([
     await expect(f.service.prepare(input)).rejects.toThrow(
       "Final sponsorship gas is insufficient",
     );
-    expect(signed.map((context) => context.stage)).toEqual(["estimate"]);
+    expect(signed).toHaveLength(0);
     expect(f.sent).toHaveLength(0);
   },
 );
@@ -1009,7 +1028,7 @@ test.each([400000n, 4000000n])(
     const prepared = await f.service.prepare(input);
     const expected = floor > 800000n ? floor : 800000n;
     expect(prepared.operation.verificationGasLimit).toBe(expected);
-    expect(signed[1].operation.verificationGasLimit).toBe(expected);
+    expect(signed[0].operation.verificationGasLimit).toBe(expected);
     expect(
       (rpcCalls(f, "pm_getPaymasterData")[0].params[0] as RpcOperation)
         .verificationGasLimit,
@@ -1138,7 +1157,7 @@ test("ambiguous submission retains pending bytes and reload retry performs no ne
   const restored = restorePending(saved!, CHAIN.id, ENTRY_POINT);
   await f.service.send(restored, persist);
   expect(f.sent[1]).toEqual(f.sent[0]);
-  expect(signed).toHaveLength(2);
+  expect(signed).toHaveLength(1);
   expect(f.calls.slice(before).map((call) => call.method)).toEqual([
     "eth_sendUserOperation",
     "eth_getUserOperationReceipt",
@@ -1237,10 +1256,7 @@ test.each([false, true])(
       restorePending(saved, CHAIN.id, ENTRY_POINT),
       input,
     );
-    expect(signed.map((context) => context.stage)).toEqual([
-      "estimate",
-      "final",
-    ]);
+    expect(signed.map((context) => context.stage)).toEqual(["final"]);
     expect(replacement.operation).toMatchObject({
       sender: original.operation.sender,
       nonce: original.operation.nonce,
@@ -1325,7 +1341,7 @@ test.each([
   },
 );
 
-test("reprepare rejects an already advanced nonce before generating either proof", async () => {
+test("reprepare rejects an already advanced nonce before generating a proof", async () => {
   const f = fixture(),
     r = await record(f),
     original = await f.service.prepare(request(f, r).input);
@@ -1346,7 +1362,7 @@ test("reprepare rejects an already advanced nonce before generating either proof
   expect(f.sent).toHaveLength(0);
 });
 
-test("reprepare rejects nonce advancement during proofs and never turns it into a new operation nonce", async () => {
+test("reprepare rejects nonce advancement during proving and never turns it into a new operation nonce", async () => {
   const f = fixture(),
     r = await record(f),
     original = await f.service.prepare(request(f, r).input);
@@ -1363,7 +1379,7 @@ test("reprepare rejects nonce advancement during proofs and never turns it into 
     expectedNonce: 17n,
     actualNonce: 18n,
   });
-  expect(signed.map((context) => context.operation.nonce)).toEqual([17n, 17n]);
+  expect(signed.map((context) => context.operation.nonce)).toEqual([17n]);
   expect(original.operation.nonce).toBe(17n);
   expect(f.sent).toHaveLength(0);
 });
@@ -1389,7 +1405,7 @@ test("reprepare rejects changed deployment status before proof and rechecks depl
   await expect(f.service.reprepare(original, input)).rejects.toThrow(
     "Account deployment changed while preparing replacement",
   );
-  expect(signed).toHaveLength(2);
+  expect(signed).toHaveLength(1);
   expect(f.sent).toHaveLength(0);
 });
 

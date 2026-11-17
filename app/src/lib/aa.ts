@@ -34,6 +34,10 @@ export type HonkSignature = {
 };
 export const encodeHonkSignature = (s: HonkSignature): Hex =>
   encodeAbiParameters(honkSignatureParameters, [s]);
+// AccountSignatureHonkVerifier.calculateProofSize(LOG_N = 20), ZK Keccak Honk.
+// Keep the stub the same size as execution proofs without initializing a prover.
+export const ACCOUNT_PROOF_BYTE_LENGTH = 10_304;
+const dummyProof = `0x${"01".repeat(ACCOUNT_PROOF_BYTE_LENGTH)}` as Hex;
 const FIELD =
   21888242871839275222246405745257275088548364400416034343698204186575808495617n;
 export function randomBlinding(): bigint {
@@ -228,17 +232,17 @@ export type ExecuteRequest = {
   sponsor?: boolean;
   paymasterContext?: unknown;
   authorize: (
-    context: AuthorizationContext & { stage: "estimate" | "final" },
+    context: AuthorizationContext & { stage: "final" },
   ) => Promise<HonkSignature>;
 };
 const sameAddress = (a: string, b: string) =>
   a.toLowerCase() === b.toLowerCase();
-function zeroByteGrowth(before: Hex, after?: Hex): number {
+function zeroByteGrowth(before: Hex, after: Hex): number {
   let count = 0;
   for (let index = 2; index < before.length; index += 2)
     if (
       before.slice(index, index + 2) === "00" &&
-      (after === undefined || after.slice(index, index + 2) !== "00")
+      after.slice(index, index + 2) !== "00"
     )
       count++;
   return count;
@@ -479,27 +483,22 @@ export function createAAService(
     const template = { isOwner, permission, rootsHash: request.rootsHash };
     const stub = encodeHonkSignature({
       ...template,
-      nullifier: toHex(0n, { size: 32 }),
-      proof: "0x",
+      // Nonzero bytes reserve the maximum calldata cost for the final proof.
+      nullifier: `0x${"01".repeat(32)}`,
+      proof: dummyProof,
     });
-    let proofByteLength: number | undefined;
-    const prove = async (
-      ctx: AuthorizationContext,
-      stage: "estimate" | "final",
-    ) => {
-      const signature = await request.authorize({ ...ctx, stage });
+    const prove = async (ctx: AuthorizationContext) => {
+      const signature = await request.authorize({ ...ctx, stage: "final" });
       const length = (signature.proof.length - 2) / 2;
       if (
         !/^0x(?:[0-9a-fA-F]{2})+$/.test(signature.proof) ||
-        length > 1000000 ||
-        (proofByteLength !== undefined && length !== proofByteLength) ||
+        length !== ACCOUNT_PROOF_BYTE_LENGTH ||
         signature.isOwner !== isOwner ||
         signature.permission.toLowerCase() !== permission.toLowerCase() ||
         signature.rootsHash !== template.rootsHash ||
         !/^0x[0-9a-fA-F]{64}$/.test(signature.nullifier)
       )
         throw new Error("Authorization differs from expected shape or inputs");
-      proofByteLength = length;
       return signature;
     };
     const nonce = await readNonce(r.aaAddress);
@@ -534,14 +533,6 @@ export function createAAService(
           op = { ...op, ...paymasterFields(stubData) };
           sponsorshipIsFinal = stubData.isFinal === true;
         }
-        const preliminary = await authorizeOperation({
-          operation: op,
-          chainId: config.chain.id,
-          entryPoint: config.entryPoint,
-          finalize: async (value) => value,
-          authorize: (ctx) => prove(ctx, "estimate"),
-        });
-        op = preliminary.operation;
         const estimateInput = {
           ...op,
           callGasLimit: undefined,
@@ -552,24 +543,17 @@ export function createAAService(
           ...estimateInput,
           entryPointAddress: config.entryPoint,
         });
-        // The controlled estimator changes gas fields and therefore the digest. Honk
-        // can reject that proof early, so its verification estimate is a lower bound.
+        // The dummy proof can fail verification early, so the estimate is a lower bound.
         // This deployment-tuned floor must fit the bundler's MAX_VERIFICATION_GAS;
         // the unchanged, genuinely signed handleOps preflight remains authoritative.
         const verificationGasLimit =
           gas.verificationGasLimit > verificationGasFloor
             ? gas.verificationGasLimit
             : verificationGasFloor;
-        const [preliminarySignature] = decodeAbiParameters(
-          honkSignatureParameters,
-          op.signature,
-        );
-        // Only preliminary zero bytes can increase the final signature cost.
-        // Also cover the changed verification cap and the 32-byte gas word
-        // affected by adding this reserve. Forty gas/byte bounds EIP-7623.
+        // The dummy proof and nullifier are already all nonzero. Cover only the
+        // changed verification cap and the 32-byte overhead word affected by
+        // adding this reserve. Forty gas/byte bounds EIP-7623.
         const growingBytes =
-          zeroByteGrowth(preliminarySignature.proof) +
-          zeroByteGrowth(preliminarySignature.nullifier) +
           zeroByteGrowth(
             toHex(gas.verificationGasLimit, { size: 16 }),
             toHex(verificationGasLimit, { size: 16 }),
@@ -620,7 +604,7 @@ export function createAAService(
         }
         return op;
       },
-      authorize: (ctx) => prove(ctx, "final"),
+      authorize: prove,
     });
   }
   function checkedOperation(prepared: Awaited<ReturnType<typeof prepare>>) {

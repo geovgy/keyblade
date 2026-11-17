@@ -1,8 +1,9 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { hexToBytes, toHex } from "viem";
 import { passkeyFixture } from "../../circuits/test/passkey-fixture";
 import { assertPasskeyCredential, passkeySignerAddress, type PasskeyCredential } from "../src/lib/passkey";
 import { base64url, derToRaw, enrollPasskey, provePasskey, validateClientData, validatePasskeyAssertion } from "../src/lib/webauthn";
+import { Prover } from "../src/lib/prover";
 
 function der(raw: Uint8Array) {
   const parts = [raw.slice(0, 32), raw.slice(32)].flatMap(part => {
@@ -81,7 +82,16 @@ test("enrollment exports P-256 key, uses fresh handles and excludes saved creden
   expect(toHex(new Uint8Array(requests[0].user.id as ArrayBuffer))).not.toBe(toHex(new Uint8Array(requests[1].user.id as ArrayBuffer)));
   expect(requests[0].excludeCredentials).toHaveLength(1);
   expect(requests[0].authenticatorSelection?.userVerification).toBe("required");
-  await expect(provePasskey(saved, `0x${"11".repeat(32)}`)).rejects.toThrow("cancelled");
+  const inner = new Prover("passkey_auth");
+  const preload = spyOn(inner, "preload").mockResolvedValue(undefined);
+  const prove = spyOn(inner, "prove");
+  const destroy = spyOn(inner, "destroy");
+  try {
+    await expect(provePasskey(saved, `0x${"11".repeat(32)}`, undefined, inner)).rejects.toThrow("cancelled");
+    expect(preload).toHaveBeenCalledTimes(1);
+    expect(prove).not.toHaveBeenCalled();
+    expect(destroy).toHaveBeenCalledTimes(1);
+  } finally { preload.mockRestore(); prove.mockRestore(); destroy.mockRestore(); }
   Object.defineProperty(globalThis, "window", { configurable: true, value: { isSecureContext: false } });
   await expect(enrollPasskey("Test owner", [])).rejects.toThrow("HTTPS or localhost");
 });

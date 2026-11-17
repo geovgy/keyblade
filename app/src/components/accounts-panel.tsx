@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAccount } from "wagmi";
 import { ArrowUpRight, Check, ChevronRight, Copy, Plus, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
 import { errorText } from "../lib/errors";
@@ -57,6 +57,11 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   const method = authMode || (leaf?.keystore.signer.ecdsa_enabled ? "ecdsa" : "passkey");
   const credential = leaf ? credentialForSigner(readRecovery(scope).passkeys, leaf.keystore.signer, window.location.hostname) : undefined;
   const canSign = method === "passkey" ? !!credential : matchingWallet && !!leaf?.keystore.signer.ecdsa_enabled;
+  const preload = accounts.preload;
+  const canPreload = !!record && canSign;
+  useEffect(() => {
+    if (canPreload) return preload(method);
+  }, [canPreload, method, preload]);
   let valid = false;
   try {
     valid = !!record && !!leaf && canSign && isAddress(target) &&
@@ -151,7 +156,7 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                   </select>
                 </label>
                 {leaf?.keystore.signer.ecdsa_enabled && isPasskeySigner(leaf.keystore.signer) && <label>Sign with<select aria-label="Transaction authorization" disabled={busy} value={method} onChange={event => setAuthMode(event.target.value as "ecdsa" | "passkey")}><option value="ecdsa">Connected wallet</option><option value="passkey">Passkey</option></select></label>}
-                {leaf && <p className="field-help signer-help">{method === "passkey" ? credential ? "Your passkey will approve estimation and the final transaction." : "Import this passkey’s recovery metadata and open its original site to sign." : matchingWallet ? "Connected wallet is ready to authorize this account." : `Connect ${shortAddress(signerAddress(leaf.keystore.signer.address))} to authorize this transaction.`}</p>}
+                {leaf && <p className="field-help signer-help">{method === "passkey" ? credential ? "Your passkey will approve the transaction once gas is estimated." : "Import this passkey’s recovery metadata and open its original site to sign." : matchingWallet ? "Connected wallet is ready to authorize this account." : `Connect ${shortAddress(signerAddress(leaf.keystore.signer.address))} to authorize this transaction.`}</p>}
                 {!leaves.length && snapshot && <div role="alert" className="notice">
                   {witnesses.unsupportedReasons.join(" ") || <>Register an active signer in <a href="/settings">Settings</a> to send transactions.</>}
                 </div>}
@@ -172,7 +177,7 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                   </div>
                 </details>
                 <div className="builder-submit">
-                  <p>Approve two signatures while the app prepares your transaction.</p>
+                  <p>Approve one signature after gas estimation. Then the app generates your transaction proof.</p>
                   <Button disabled={!valid || busy || !snapshot || !!pending.length} onClick={() => {
                     if (leaf) { setStageAccountId(record.id); accounts.execute.mutate({ record, leaf, target: target as Address, value: parseEther(value), data: data as Hex, permission: permission as Hex, sponsor, authMode: method }); }
                   }}>{busy ? "Preparing transaction…" : "Prove & send"}<ArrowUpRight size={16} aria-hidden="true" /></Button>

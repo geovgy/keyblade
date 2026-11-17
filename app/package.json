@@ -8,9 +8,9 @@
     "build": "bun run prepare:circuits && tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "bun test ./test",
+    "test": "bun run prepare:circuits && bun test ./test",
     "prepare:circuits": "bun scripts/prepare-circuits.ts",
-    "test:integration": "bun test ./test/local-chain.integration.ts"
+    "test:integration": "bun run prepare:circuits && bun test ./test/local-chain.integration.ts"
   },
   "dependencies": {
     "@noir-lang/noir_js": "1.0.0",

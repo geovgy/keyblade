@@ -105,23 +105,26 @@ export async function validatePasskeyAssertion(saved: PasskeyCredential, digest:
     throw new Error("Passkey signature does not match the saved public key");
   return inputs;
 }
-export async function provePasskey(saved: PasskeyCredential, digest: Hex, onProgress?: (stage: string) => void) {
+export async function provePasskey(saved: PasskeyCredential, digest: Hex, onProgress?: (stage: string) => void, preparedProver?: Prover) {
   supported();
   assertPasskeyCredential(saved);
   assertDigest(digest);
   const hostname = window.location.hostname;
   if (hostname !== saved.rpId && !hostname.endsWith(`.${saved.rpId}`)) throw new Error("Passkey belongs to another site");
-  onProgress?.("Approve with your passkey…");
-  let credential: PublicKeyCredential | null;
-  try { credential = await navigator.credentials.get({ publicKey: {
-    challenge: buffer(hexToBytes(digest)), rpId: saved.rpId,
-    allowCredentials: [{ type: "public-key", id: buffer(hexToBytes(saved.id)) }], userVerification: "required", timeout: 60_000,
-  } }) as PublicKeyCredential | null; }
-  catch (error) { return ceremonyError(error); }
-  if (!credential) throw new Error("No passkey assertion returned. Nothing was submitted.");
-  const inputs = await validatePasskeyAssertion(saved, digest, credential as PublicKeyCredential & { response: AuthenticatorAssertionResponse }, window.location.origin);
-  const inner = new Prover("passkey_auth", undefined, onProgress);
+  const inner = preparedProver ?? new Prover("passkey_auth", undefined, onProgress);
+  inner.setProgress(onProgress);
   try {
+    onProgress?.("Preparing passkey proof engine…");
+    await inner.preload();
+    onProgress?.("Approve with your passkey…");
+    let credential: PublicKeyCredential | null;
+    try { credential = await navigator.credentials.get({ publicKey: {
+      challenge: buffer(hexToBytes(digest)), rpId: saved.rpId,
+      allowCredentials: [{ type: "public-key", id: buffer(hexToBytes(saved.id)) }], userVerification: "required", timeout: 60_000,
+    } }) as PublicKeyCredential | null; }
+    catch (error) { return ceremonyError(error); }
+    if (!credential) throw new Error("No passkey assertion returned. Nothing was submitted.");
+    const inputs = await validatePasskeyAssertion(saved, digest, credential as PublicKeyCredential & { response: AuthenticatorAssertionResponse }, window.location.origin);
     const proof = await inner.prove(inputs);
     const auth = await inner.recursiveProof(proof);
     if (auth.vk_hash !== PASSKEY_VK_HASH) throw new Error("Passkey circuit verification key mismatch");

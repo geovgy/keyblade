@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useWalletClient, useSwitchChain } from "wagmi";
 import {
@@ -14,6 +14,7 @@ import { config } from "../lib/config";
 import { executionChain } from "../lib/wallet";
 import { credentialForSigner } from "../lib/passkey";
 import { provePasskey } from "../lib/webauthn";
+import { Prover } from "../lib/prover";
 import { accountAbi, entryPointAbi } from "../lib/abi";
 import {
   createAAService,
@@ -60,6 +61,27 @@ export function useAccounts(
   const queryClient = useQueryClient();
   const [stage, setStage] = useState("");
   const [revision, setRevision] = useState(0);
+  const preloaded = useRef<{ mode: "ecdsa" | "passkey"; prover: Prover }>();
+  const preload = useCallback((mode: "ecdsa" | "passkey") => {
+    const preparation = {
+      mode,
+      prover: new Prover(mode === "passkey" ? "passkey_auth" : "stealth_account_w_role_signature"),
+    };
+    preloaded.current = preparation;
+    void preparation.prover.preload().catch(() => {
+      if (preloaded.current === preparation) {
+        preloaded.current = undefined;
+        void preparation.prover.destroy();
+      }
+    });
+    return () => {
+      // A claimed prover belongs to the transaction until its finally block.
+      if (preloaded.current === preparation) {
+        preloaded.current = undefined;
+        void preparation.prover.destroy();
+      }
+    };
+  }, []);
   const { data: wallet } = useWalletClient();
   const { switchChainAsync } = useSwitchChain();
   const service = useMemo(
@@ -165,30 +187,43 @@ export function useAccounts(
       ownerLeaf: input.leaf,
       rootsHash,
       authorize: async (context) => {
-        const label = context.stage === "estimate"
-            ? "1 / 2 · Sign and prove for gas estimation"
-            : "2 / 2 · Sign and prove final operation";
-        setStage(label);
-        const auth = credential ? { authProof: await provePasskey(credential, context.userOpHash, step => setStage(`${label} · ${step}`)) } : { signature: await wallet!.signTypedData({
-          ...context.typedData,
-          account: wallet!.account,
-        }) };
-        setStage(`${label} · Proving account authorization…`);
-        const proof = await prepareAuthorization({
-          snapshot: fresh,
-          leaf: input.leaf,
-          secret: identity.nullifyingSecret,
-          blinding: input.record.blinding,
-          digest: context.userOpHash,
-          ...auth,
-        });
-        return {
-          proof: toHex(proof.proof),
-          isOwner: input.leaf.keystore.signer.is_owner,
-          nullifier: toHex(BigInt(proof.publicInputs[2]), { size: 32 }),
-          rootsHash: BigInt(proof.publicInputs[0]),
-          permission: input.permission,
-        };
+        const mode = credential ? "passkey" : "ecdsa";
+        const prepared = preloaded.current;
+        const prover = prepared?.mode === mode ? prepared.prover :
+          new Prover(credential ? "passkey_auth" : "stealth_account_w_role_signature");
+        if (prepared?.mode === mode) preloaded.current = undefined;
+        prover.setProgress(setStage);
+        try {
+          setStage("Preparing transaction…");
+          // Finish public setup before requesting the one transaction signature.
+          // No private witness or proof is generated during this preparation.
+          await prover.preload();
+          const label = "Authorize transaction";
+          setStage(label);
+          const auth = credential ? { authProof: await provePasskey(credential, context.userOpHash, step => setStage(`${label} · ${step}`), prover) } : { signature: await wallet!.signTypedData({
+            ...context.typedData,
+            account: wallet!.account,
+          }) };
+          setStage("Proving account authorization…");
+          const proof = await prepareAuthorization({
+            snapshot: fresh,
+            leaf: input.leaf,
+            secret: identity.nullifyingSecret,
+            blinding: input.record.blinding,
+            digest: context.userOpHash,
+            onProgress: setStage,
+            ...auth,
+          }, credential ? undefined : prover);
+          return {
+            proof: toHex(proof.proof),
+            isOwner: input.leaf.keystore.signer.is_owner,
+            nullifier: toHex(BigInt(proof.publicInputs[2]), { size: 32 }),
+            rootsHash: BigInt(proof.publicInputs[0]),
+            permission: input.permission,
+          };
+        } finally {
+          await prover.destroy();
+        }
       },
     };
   }
@@ -288,7 +323,9 @@ export function useAccounts(
         throw new Error(
           "Resolve this account’s pending operation before preparing another.",
         );
-      return submit(await service.prepare(await request(input)));
+      const execution = await request(input);
+      setStage("Estimating gas…");
+      return submit(await service.prepare(execution));
     },
   });
   const retry = useMutation({
@@ -353,10 +390,12 @@ export function useAccounts(
         sponsor,
         authMode,
       });
+      setStage("Estimating gas…");
       return submit(await service.reprepare(restored, input));
     },
   });
   return {
+    preload,
     create,
     execute,
     retry,

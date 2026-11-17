@@ -126,7 +126,7 @@ test("browser-client proofs register a keystore and deploy/transact a counterfac
         new Response(
           Bun.file(
             new URL(
-              `../../circuits/circuits/main/${name}/target/${name}.json`,
+              `../public/circuits/${name}.json`,
               import.meta.url,
             ),
           ),
@@ -411,26 +411,31 @@ test("browser-client proofs register a keystore and deploy/transact a counterfac
       authorize: async (context) => {
         stages.push(context.stage);
         console.info(`Proving ${context.stage} authorization`);
-        const signature = await account.signTypedData(context.typedData);
-        const proof = await prepareAuthorization({
-          snapshot: registered,
-          leaf,
-          secret: identity.nullifyingSecret,
-          blinding: record.blinding,
-          digest: context.userOpHash,
-          signature,
-        });
-        console.info(`${context.stage} authorization proof ready`);
-        return {
-          proof: toHex(proof.proof),
-          isOwner: true,
-          rootsHash: BigInt(proof.publicInputs[0]),
-          nullifier: proof.publicInputs[2] as Hex,
-          permission: "0x",
-        };
+        const prover = new Prover("stealth_account_w_role_signature");
+        try {
+          await prover.preload();
+          expect(prover.circuit).toHaveProperty("precomputedVerificationKey");
+          const signature = await account.signTypedData(context.typedData);
+          const proof = await prepareAuthorization({
+            snapshot: registered,
+            leaf,
+            secret: identity.nullifyingSecret,
+            blinding: record.blinding,
+            digest: context.userOpHash,
+            signature,
+          }, prover);
+          console.info(`${context.stage} authorization proof ready`);
+          return {
+            proof: toHex(proof.proof),
+            isOwner: true,
+            rootsHash: BigInt(proof.publicInputs[0]),
+            nullifier: proof.publicInputs[2] as Hex,
+            permission: "0x",
+          };
+        } finally { await prover.destroy(); }
       },
     });
-    expect(stages).toEqual(["estimate", "final"]);
+    expect(stages).toEqual(["final"]);
     expect(prepared.operation.factory).toBe(factory);
     let persisted = false;
     const operationReceipt = await service.send(prepared, async (saved) => {

@@ -293,6 +293,7 @@ function assertSigningLeaf(leaf: KeystoreLeafRecord, account?: bigint, passkey =
     throw new Error("Signer belongs to another keystore account");
 }
 export type AuthorizationOptions = {
+  onProgress?: (stage: string) => void;
   snapshot: RegistrySnapshot;
   leaf: KeystoreLeafRecord;
   secret: string;
@@ -332,15 +333,16 @@ export async function buildAuthorizationInputs(
     ...await signingInputs(circuit, digest, leaf.keystore.signer.address, signature, authProof),
   };
 }
-export async function prepareAuthorization(options: AuthorizationOptions) {
-  const prover = new Prover("stealth_account_w_role_signature");
+export async function prepareAuthorization(options: AuthorizationOptions, preparedProver?: Prover) {
+  const prover = preparedProver ?? new Prover("stealth_account_w_role_signature");
+  prover.setProgress(options.onProgress);
   try {
     await prover.init();
     return await prover.prove(
       await buildAuthorizationInputs(options, prover.circuit),
     );
   } finally {
-    await prover.destroy();
+    if (!preparedProver) await prover.destroy();
   }
 }
 export type RegistryChangeOptions = {
