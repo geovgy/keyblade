@@ -5,7 +5,7 @@ pragma solidity >=0.8.21;
 uint256 constant N = 1048576;
 uint256 constant LOG_N = 20;
 uint256 constant NUMBER_OF_PUBLIC_INPUTS = 19;
-uint256 constant VK_HASH = 0x07b53c77e44c849838320e9e53ae6e15d7f6040050a3f05684c96f75f4111b32;
+uint256 constant VK_HASH = 0x2ab63558560bcbcd684a55eafe9003d02165f4a61d204e8306bdb6718b8aa51d;
 library HonkVerificationKey {
     function loadVerificationKey() internal pure returns (Honk.VerificationKey memory) {
         Honk.VerificationKey memory vk = Honk.VerificationKey({
@@ -13,76 +13,76 @@ library HonkVerificationKey {
             logCircuitSize: uint256(20),
             publicInputsSize: uint256(19),
             ql: Honk.G1Point({
-               x: uint256(0x024c280a7649a7c791f7ed135def5b976b4bc5a940fb24b5c98130aab017a2fd),
-               y: uint256(0x25969a62d169cf24104c964f9cb77198068bb3e90a9edab7ddb980f7e56be0b1)
+               x: uint256(0x0812206f6ce53e6b2ce8c63069c5a0790f9a4551ae03e419f9b612b4f082abbe),
+               y: uint256(0x1f053b642eda9b5eeb4cf5ca30257e97030bee99b65d3bd1a01104c1e9945b92)
             }),
             qr: Honk.G1Point({
-               x: uint256(0x11beb5c1ca870c7c043a9845baf406f46a4466f6e3d850b47715b6d35ff9d17a),
-               y: uint256(0x04f236adf0728eaa12058e64804d970b60bcdf660d80bb99e4237d7b368eaf64)
+               x: uint256(0x2b7d2b9bbc2bf99ec80f7372b4a6dd46eb7a8c2423c9a510f93fe184e89529a7),
+               y: uint256(0x23edc1ebf57e9bdf56890ee1e7eb27aaa50b780fdc7be194e691ed29d187c049)
             }),
             qo: Honk.G1Point({
-               x: uint256(0x1a3329d536650e64e0d4e71d0733ed6be00237cf75b0fe76206469c164f1e1e3),
-               y: uint256(0x008acc30ecf2ee8df453535527b325851bb48d8330e6cfa8fc2bbed7614e203d)
+               x: uint256(0x178c1566d07eb1df2c9652a41382147d7b33af6a61be214d4377c5c1bd2fd8be),
+               y: uint256(0x14d7277966f257d0c2be8bf5b060a0e809febfb24ffba84d233f505fecf20392)
             }),
             q4: Honk.G1Point({
-               x: uint256(0x0141ae6e6437f12f46dbc81e78bf4331f88b68b0ce28dd8c01260dd5c97ffe80),
-               y: uint256(0x2bfb2d03d2cddeb8c429e04e48ffcf10182923c086470f3046e3795c57a4ab76)
+               x: uint256(0x169446049f0160e2b35ea4bc6dc066d786dfde2090f8bde25521c2ec525ffd12),
+               y: uint256(0x302460eed267821e620d2edca3bf32d3b33cee894e5ab38d5a447565540d32f3)
             }),
             qm: Honk.G1Point({
-               x: uint256(0x154d6287fb71d14b7feb279a038a5122f8871f9a0dd4e02f45722aadf5f5035d),
-               y: uint256(0x24331550f9495085fb850d00f347751c671190b3385d8fcdbb19a25c31e866d1)
+               x: uint256(0x14d640f399c5714cc0b3f27d9116589ac6eb1ce2611ad5620f2c4252cb347191),
+               y: uint256(0x13bf41dabe756b59b7455e355b5739e817b0036cee4d92356306d26833445ac5)
             }),
             qc: Honk.G1Point({
-               x: uint256(0x0630faa49da7f806b6dbd5a4d30f3b67c3dbab69d8165a54c95259d5fee22dcb),
-               y: uint256(0x2e131ee33e34e25d01f1320fefcce62ce998556bbd96d36d16a6e504e32d736c)
+               x: uint256(0x044cc973901b6e4485cc9fdcab25288981cfffddcf38877adb76eb6c19c2d2ea),
+               y: uint256(0x0adbcf7f73f4423c4fa2a6edf6870e3d57433b25422a081246aebac06e5c7092)
             }),
             qLookup: Honk.G1Point({
                x: uint256(0x2a454d4e329b8d45419a6f068623e0246a3a5052792b9a286244831ad24c81d8),
                y: uint256(0x0c5b71ea28f0e67d24676789b4e48a3e6ee860b1f98d5c3b559efda0e11b7abf)
             }),
             qArith: Honk.G1Point({
-               x: uint256(0x2c63b3e18def87420a16e7aaca2c53866d0c041fc0f046faaaf01f9b9baef164),
-               y: uint256(0x2ed824824f4fa058f8d61ea9aee3bb0ec09e7a08af38a27bd13bc51c0c6ea489)
+               x: uint256(0x06a8c2952b7942c1738822de6d2d6838279c0e3b43fd846eee1dabb5cbd43087),
+               y: uint256(0x30584159b36ba14e67042392b639d77c558d8daabeafb59fbe122452f0de72d0)
             }),
             qDeltaRange: Honk.G1Point({
-               x: uint256(0x19922fd9833082136b001b78c5f8a98ff0b1f20a7952f5f4d43c96df77747121),
-               y: uint256(0x1590aeb6d2f107a0eb8dadec7e947ea57937e56a6e462cf760d120abb9201fe2)
+               x: uint256(0x15840e306b98e542572e0d7037677cdce3225ba24030e0fe858a975268bfd084),
+               y: uint256(0x1dbabd3d2b8e2e11312ac7922243e99c84d74131108b1bcceff42075e224c3ec)
             }),
             qElliptic: Honk.G1Point({
                x: uint256(0x0000000000000000000000000000000000000000000000000000000000000000),
                y: uint256(0x0000000000000000000000000000000000000000000000000000000000000000)
             }),
             qMemory: Honk.G1Point({
-               x: uint256(0x16e68d0587bfaf4ffa52a4c30f44b973bda428cbfafe0abe8e256d9cd0336587),
-               y: uint256(0x07ea966e06985f68e9ed4b1a0c0acccce8b4dad2d52978ab14bb9ff72ffc9488)
+               x: uint256(0x24452e8965cfe787ab29d0be52a0419e78951685a18fa692db472a6d31f4e1b9),
+               y: uint256(0x11f836df9b8b15074b31cebe359844105392be06348b904d14c4679b54792d3b)
             }),
             qNnf: Honk.G1Point({
-               x: uint256(0x144165a289d159142395d961c280a75ee26bfd5e081b63cfec2c5c5ef5d38f74),
-               y: uint256(0x0262e0f61a902311f68904fcd078c10f6780937d19244593f3753697451f6667)
+               x: uint256(0x240a83300e51fd394f3b3a3d35297e568983cc384e9684f8753f1993c3e73a0d),
+               y: uint256(0x1acc9e625297de569f12379ba0b0a0d472d70eb44483138310b732ee7de90bbb)
             }),
             qPoseidon2External: Honk.G1Point({
-               x: uint256(0x0224e2bcecdb03fb50c4e62e3159ed1c27fea1b9253fe556f3fba4eb5272dfbe),
-               y: uint256(0x0999959bd209f48457898dda1e03ea7d387b150b10b43177aa56afa91fe6a992)
+               x: uint256(0x0a81ea448e86df8a9ff115d86b8bc93ad18b95af3944d3a1c45e28f7701ae6ff),
+               y: uint256(0x05264c7978db056ee21c04e64a1f8d6388ea43aa19247114bbf7ddb896113044)
             }),
             qPoseidon2Internal: Honk.G1Point({
-               x: uint256(0x2772d30cfc2578ef4c53fe302ebe6cac24e1823482590aa67cc5c69c9cf19285),
-               y: uint256(0x2ecb98371d7f447ce296d9c833788aceb5c30c72d720010b5f37d72f545f5cdb)
+               x: uint256(0x2d99663c9e3ad131efdf43d9119b40a1a23a99e074e887f9660090043dedd6c2),
+               y: uint256(0x2baf3cf5420e360da9cdf57eca57aa66a8e93863d3f5778ee7526e5ade9804bd)
             }),
             s1: Honk.G1Point({
-               x: uint256(0x049746bae633a6ae3414258d8535c24788fa7e500af12d118c8a2d924f444039),
-               y: uint256(0x1d0a70154c4283adb8e84505d484715c497e5b0abf45f3bff1965470a7d01467)
+               x: uint256(0x1c2526c1c41c8d17b44159da60dba1fbe526c242c7fa1b4c88967e6c84205846),
+               y: uint256(0x02cd90220107b10e2489b20efe875a6060025be2b51ec2041724e7f5e7db93cc)
             }),
             s2: Honk.G1Point({
-               x: uint256(0x0032131377081b627f27250df251f214eb490307c6915146a45a983b03132701),
-               y: uint256(0x042d09a5c397f1749dbf146d48584275e1450d33d4603d5b34b6ed5447c4dbcf)
+               x: uint256(0x015d778dec9bc3bdb7d864ff0810911d9a93b9cfed40f4c95380663a0a13b6e5),
+               y: uint256(0x23e4e9e87fe7e2605d7b6030442fd2291f827249e4937f5f965ace6023e16821)
             }),
             s3: Honk.G1Point({
-               x: uint256(0x0506a98a7ee93a7545656ddebea0c25db62b7b4d9a5af14cad686ced0ff5861d),
-               y: uint256(0x170bcd4dd827cbf39ffb2af5447fe780351d6b963e32f223a2169c104c91fb84)
+               x: uint256(0x0b9bb8a07ca951e6448d9c992b314ec480cad4621432524e943bddbeb97b419e),
+               y: uint256(0x301cf54df6c71475d06cbff60a63ac72dac7105913224b8d21c6f78a485a4d2d)
             }),
             s4: Honk.G1Point({
-               x: uint256(0x090cad5037b9735289c53395ba60f3a07545a461d447d1fd5d16822342365381),
-               y: uint256(0x026c10816ec23c4e5c89ef6f969df60bbf02e7051551b4534a2add4923ee20c1)
+               x: uint256(0x289889a03bf12616fe92844eec87f7e7fb30c20330d68316ad0a237668b14358),
+               y: uint256(0x2a68f611088d65231b032598ce8a41514b03096368aa8a6b6960a0ca2001bd7c)
             }),
             t1: Honk.G1Point({
                x: uint256(0x169514a2cf0d53ac9a15a97d8943399f8d53c050606f44f58716ef8a64091663),
@@ -101,28 +101,28 @@ library HonkVerificationKey {
                y: uint256(0x1743d5c41fb3fb338b23a84af06b432b37a9afbf0d0df360e3d0e21135812ef1)
             }),
             id1: Honk.G1Point({
-               x: uint256(0x1e9f832f0508f2f9f49f28599c4cf21a78fd923cce21c8527bb4256134952e95),
-               y: uint256(0x036b284342d05adc6e5da9d0579d6e9de075aa16a8317fc8ed55f88e3885ebd2)
+               x: uint256(0x19b7967f5db2a7d74d993904ff133b59df3c9d69b1c038039ce913e497223471),
+               y: uint256(0x2235b2c4ce032ec6e036c5468826b15f7e7af1c06cd198eb5628a7a4e203b758)
             }),
             id2: Honk.G1Point({
-               x: uint256(0x1d99bf3b512a1b39cc08470692f4bff06763acde5d6cdcda0c539a80929055ba),
-               y: uint256(0x0b3f9e63ae4a65136a378c17fa3ec10b4f19e903ce47ea4603fbb921d2d1b554)
+               x: uint256(0x04734db17465b6849f51adddb441674c94e5608cc3e42bdb074840936d8977dd),
+               y: uint256(0x04e7986018efb1db0cb90b51a450d888ad859a540d694375826050f9f9855037)
             }),
             id3: Honk.G1Point({
-               x: uint256(0x18bfe02409be5fe7c17e5cdfe5c418a167ae4ceb147c03de8f50b01fa9ecca8e),
-               y: uint256(0x1b75c855fa1940529c3ae4941261f9d4f4178760e8ffa284faf17523a60c5544)
+               x: uint256(0x0ad85bd090e86c40b81391bade6fe3f9d5dd706fc3ebf8bc0c441ef9f04d1fb8),
+               y: uint256(0x244e216b52f8cd0808388593af8e76ed8c7fa2bd67b6986f917b1caba13e469c)
             }),
             id4: Honk.G1Point({
-               x: uint256(0x19f25354704215c40fb25d166672aa588f5d0d26c3dead5261bdb2a2214b2515),
-               y: uint256(0x0964885863205975f27eb8af18a8d684d3e6543f58f071126bcc0d992335b4ab)
+               x: uint256(0x24bed36d182cb04e0920aa9902598903b84d587d8b97263c5e0f57ff50802a18),
+               y: uint256(0x1207f1f4631ec34a81326871de3a7a79e4cf4667aa55ef6b4c5715a000908154)
             }),
             lagrangeFirst: Honk.G1Point({
                x: uint256(0x2a56ce41f6b0be13b9c26747621b821eee81b23a887f299049b14c11e98460d6),
                y: uint256(0x1aa98f2de3ddda547d8f6de4e725ded5827d6338c78656c0d12ca1aea6ef2c7c)
             }),
             lagrangeLast: Honk.G1Point({
-               x: uint256(0x005dbef0c1beec857c8af05ebe1661e114e802873ca48f1909910dd940384835),
-               y: uint256(0x1eb37d85b1e2bcc6ba96fd253a257a01edaa04237368c0f3e639067e077cb4ef)
+               x: uint256(0x009b945cbd43f54253a62982a17ba9c91012aafc4e3a890d16c0e15233531d5d),
+               y: uint256(0x0a1526834d71f265b7c41e837be650c4e39d024df6c344257b0d5df906f0bd95)
             })
         });
         return vk;

@@ -14,10 +14,13 @@ import {
   parseRecovery,
   readRecovery,
   saveRecovery,
+  savePasskey,
   type RecoveryScope,
 } from "../src/lib/storage";
 import { savedReplacement } from "../src/hooks/registryRecovery";
 import { registryQueryKey } from "../src/hooks/useRegistry";
+import { passkeyFixture } from "../../circuits/test/passkey-fixture";
+import { passkeySignerAddress } from "../src/lib/passkey";
 const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
 const values = new Map<string, string>();
 const storage = {
@@ -56,6 +59,25 @@ const registry = getAddress("0x1234567890abcdef1234567890abcdef12345678");
 const scope: RecoveryScope = { chainId: 42, registry, wallet };
 const identity = createIdentity(wallet, `0x${"01".repeat(64)}1b`);
 const fixture = () => ({ ...emptyRecovery(scope), identity });
+test("passkey metadata survives cancelled registration, recovery export/import and legacy recovery merge", () => {
+  saveRecovery(fixture());
+  const publicKey = passkeyFixture().assertion.publicKey;
+  const credential = { id: "0x010203" as const, publicKey, rpId: "localhost", signerAddress: passkeySignerAddress(publicKey) };
+  savePasskey(scope, credential);
+  const exported = JSON.stringify(readRecovery(scope));
+  expect(parseRecovery(exported, scope).passkeys).toEqual([credential]);
+  expect(readRecovery(scope).pending).toEqual([]); // Enrollment does not submit or create transaction drafts.
+  const legacy = JSON.parse(JSON.stringify(fixture())); delete legacy.passkeys;
+  importRecovery(legacy);
+  expect(readRecovery(scope).passkeys).toEqual([credential]);
+  values.clear(); importRecovery(parseRecovery(exported, scope));
+  expect(readRecovery(scope).passkeys).toEqual([credential]);
+  const before = [...values.values()][0];
+  const otherKey = passkeyFixture({ scalar: 2 }).assertion.publicKey;
+  expect(() => savePasskey(scope, { ...credential, publicKey: otherKey, signerAddress: passkeySignerAddress(otherKey) })).toThrow("Conflicting");
+  expect([...values.values()][0]).toBe(before);
+  expect(() => savePasskey(scope, { ...credential, signerAddress: passkeySignerAddress(otherKey) })).toThrow("binding");
+});
 function leaf(nonce: string, index: string, owner = true) {
   const keystore = makeKeystore(identity, {
     address: wallet,

@@ -5,11 +5,14 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useWalletClient, useSwitchChain } from "wagmi";
 import { config } from "../lib/config";
 import { rollupChain } from "../lib/wallet";
+import { credentialForSigner, type PasskeyCredential } from "../lib/passkey";
+import { provePasskey } from "../lib/webauthn";
 import {
   loadRegistry,
   nextNonce,
   prepareRegistryChange,
   registryAbi,
+  configTypedData,
 } from "../lib/registry";
 import {
   nonceNullifier,
@@ -117,17 +120,21 @@ export function useRegistry(scope?: RecoveryScope) {
       signer: SignerConfig;
       owner?: KeystoreLeafRecord;
       previous?: KeystoreLeafRecord;
+      passkey?: PasskeyCredential;
     }) => {
-      if (!scope || !wallet || config.deploymentStartBlock === undefined)
-        throw new Error("Connect wallet and configure registry");
+      if (!scope || config.deploymentStartBlock === undefined)
+        throw new Error("Configure registry and recover identity");
       if ((await client.getChainId()) !== scope.chainId)
         throw new Error("RollupX RPC chain mismatch");
-      if (
+      if (input.passkey) {
+        if (!input.owner || !credentialForSigner([input.passkey], input.owner.keystore.signer, window.location.hostname))
+          throw new Error("Passkey does not match the selected owner");
+      } else if (!wallet || (
         input.owner
           ? BigInt(input.owner.keystore.signer.address) !==
             BigInt(wallet.account.address)
           : wallet.account.address.toLowerCase() !== scope.wallet.toLowerCase()
-      )
+      ))
         throw new Error("Connect the selected active owner wallet");
       const relayResponse = await fetch("/api/registry");
       const relay = await relayResponse.json();
@@ -136,8 +143,10 @@ export function useRegistry(scope?: RecoveryScope) {
       if (relay.chainId !== scope.chainId ||
           relay.registry?.toLowerCase() !== scope.registry.toLowerCase())
         throw new Error("App and registry submission server configuration differ");
-      setPhase("Switching wallet network…");
-      await switchChainAsync({ chainId: scope.chainId });
+      if (!input.passkey) {
+        setPhase("Switching wallet network…");
+        await switchChainAsync({ chainId: scope.chainId });
+      }
       setPhase("Checking registry…");
       const snapshot = await loadRegistry(client, {
         address: scope.registry as Address,
@@ -155,10 +164,10 @@ export function useRegistry(scope?: RecoveryScope) {
         snapshot,
         nonce: nextNonce(recovery.leaves),
         onProgress: setPhase,
-        signTypedData: async (data) => {
+        ...(input.passkey ? { signAuthProof: (digest: `0x${string}`) => provePasskey(input.passkey!, digest, setPhase) } : { signTypedData: async (data: ReturnType<typeof configTypedData>) => {
           setPhase("Approve signer configuration in your wallet…");
-          return wallet.signTypedData({ ...data, account: wallet.account });
-        },
+          return wallet!.signTypedData({ ...data, account: wallet!.account });
+        } }),
       });
       const id = crypto.randomUUID();
       const draft: KeystoreLeafRecord = {

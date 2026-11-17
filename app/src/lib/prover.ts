@@ -4,8 +4,9 @@ import type {
   ProofData,
   UltraHonkBackend,
 } from "@aztec-foundation/bb.js";
+import { recursiveProofFields } from "../../../circuits/src/recursive";
 
-export type CircuitType = "registry_set" | "stealth_account_w_role_signature";
+export type CircuitType = "registry_set" | "stealth_account_w_role_signature" | "passkey_auth";
 
 async function loadCircuit(type: CircuitType): Promise<CompiledCircuit> {
   const base = import.meta.env?.BASE_URL ?? "/";
@@ -172,13 +173,26 @@ export class Prover {
     await this.initializeBackend();
     this.onProgress?.("Generating proof in your browser…");
     // These verifiers use ZK Keccak Honk; legacy `keccak: true` disables ZK.
-    return this.backend.generateProof(witness, { verifierTarget: "evm" });
+    return this.backend.generateProof(witness, this.options);
+  }
+
+  private get options() {
+    return { verifierTarget: this.type === "passkey_auth" ? "noir-recursive" as const : "evm" as const };
   }
 
   async verify(proof: ProofData) {
     await this.init();
     await this.initializeBackend();
-    return this.backend.verifyProof(proof, { verifierTarget: "evm" });
+    return this.backend.verifyProof(proof, this.options);
+  }
+
+  /** Supply this value as Option::some(auth_proof) to a keystore circuit. */
+  async recursiveProof(proof: ProofData) {
+    await this.init();
+    await this.initializeBackend();
+    if (this.options.verifierTarget !== "noir-recursive") throw new Error("Expected a recursive auth circuit");
+    const artifacts = await this.backend.generateRecursiveProofArtifacts(proof.proof, proof.publicInputs.length, this.options);
+    return recursiveProofFields(proof.proof, artifacts);
   }
 }
 

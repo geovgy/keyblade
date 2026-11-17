@@ -166,6 +166,10 @@ contract AuthorizationTest is BaseERC4337V08Test {
         _checkOwner("blinded-owner");
     }
 
+    function test_realPasskeyProofAuthorizesItsOwner() public {
+        _checkOwner("passkey-owner");
+    }
+
     function test_realProofForNonOwnerSignerCannotBecomeOwner() public {
         Fixture memory f = _fixture("signer");
         _register(f);

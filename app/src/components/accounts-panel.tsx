@@ -8,6 +8,7 @@ import type { KeystoreIdentity } from "../lib/keystore";
 import type { RecoveryScope } from "../lib/storage";
 import type { RegistrySnapshot } from "../lib/registry";
 import { readRecovery } from "../lib/storage";
+import { credentialForSigner, isPasskeySigner } from "../lib/passkey";
 import { inspectWitnesses } from "../hooks/witnesses";
 import { useAccounts } from "../hooks/useAccounts";
 import { useAccountBalances } from "../hooks/useAccountBalances";
@@ -29,6 +30,7 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   const { address: connected } = useAccount();
   const [accountId, setAccountId] = useState("");
   const [leafId, setLeafId] = useState("");
+  const [authMode, setAuthMode] = useState<"ecdsa" | "passkey" | "">("");
   const [target, setTarget] = useState("");
   const [value, setValue] = useState("0");
   const [data, setData] = useState("0x");
@@ -41,7 +43,7 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   const selectedBalance = balances[accounts.accounts.findIndex(account => account.id === record?.id)];
   const witnesses = inspectWitnesses(
     snapshot,
-    readRecovery(scope).leaves.filter(l => l.keystore.signer.ecdsa_enabled),
+    readRecovery(scope).leaves.filter(l => l.keystore.signer.ecdsa_enabled || isPasskeySigner(l.keystore.signer)),
     identity.nullifyingSecret,
   );
   const leaves = witnesses.usable;
@@ -52,9 +54,12 @@ export function AccountsPanel({ scope, identity, snapshot }: {
     p.operation.sender.toLowerCase() === record.aaAddress.toLowerCase()) : [];
   const busy = accounts.execute.isPending || accounts.retry.isPending || accounts.refresh.isPending;
   const matchingWallet = !!leaf && !!connected && BigInt(leaf.keystore.signer.address) === BigInt(connected);
+  const method = authMode || (leaf?.keystore.signer.ecdsa_enabled ? "ecdsa" : "passkey");
+  const credential = leaf ? credentialForSigner(readRecovery(scope).passkeys, leaf.keystore.signer, window.location.hostname) : undefined;
+  const canSign = method === "passkey" ? !!credential : matchingWallet && !!leaf?.keystore.signer.ecdsa_enabled;
   let valid = false;
   try {
-    valid = !!record && !!leaf && matchingWallet && isAddress(target) &&
+    valid = !!record && !!leaf && canSign && isAddress(target) &&
       parseEther(value) >= 0n && validBytes(data) && validBytes(permission);
   } catch { /* Invalid form values keep submission disabled. */ }
   function selectAccount(id: string) {
@@ -138,14 +143,15 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                 <label>
                   <span className="field-label"><ShieldCheck size={15} aria-hidden="true" />Registered signer
                     <span className="field-label-note">{leaves.length} active</span></span>
-                  <select value={selectedLeafId} onChange={event => { setLeafId(event.target.value); setPermission("0x"); }} disabled={busy || !leaves.length}>
+                  <select value={selectedLeafId} onChange={event => { setLeafId(event.target.value); setAuthMode(""); setPermission("0x"); }} disabled={busy || !leaves.length}>
                     {!leaves.length && <option value="">{snapshot ? "No active signer available" : "Loading signers…"}</option>}
                     {leaves.map(l => <option key={`${l.epoch}:${l.leafIndex}`} value={`${l.epoch}:${l.leafIndex}`}>
-                      {signerAddress(l.keystore.signer.address)} · {l.keystore.signer.is_owner ? "Owner" : "Signer"}
+                      {signerAddress(l.keystore.signer.address)} · {isPasskeySigner(l.keystore.signer) ? "Passkey" : "Wallet"} · {l.keystore.signer.is_owner ? "Owner" : "Signer"}
                     </option>)}
                   </select>
                 </label>
-                {leaf && <p className="field-help signer-help">{matchingWallet ? "Connected wallet is ready to authorize this account." : `Connect ${shortAddress(signerAddress(leaf.keystore.signer.address))} to authorize this transaction.`}</p>}
+                {leaf?.keystore.signer.ecdsa_enabled && isPasskeySigner(leaf.keystore.signer) && <label>Sign with<select aria-label="Transaction authorization" disabled={busy} value={method} onChange={event => setAuthMode(event.target.value as "ecdsa" | "passkey")}><option value="ecdsa">Connected wallet</option><option value="passkey">Passkey</option></select></label>}
+                {leaf && <p className="field-help signer-help">{method === "passkey" ? credential ? "Your passkey will approve estimation and the final transaction." : "Import this passkey’s recovery metadata and open its original site to sign." : matchingWallet ? "Connected wallet is ready to authorize this account." : `Connect ${shortAddress(signerAddress(leaf.keystore.signer.address))} to authorize this transaction.`}</p>}
                 {!leaves.length && snapshot && <div role="alert" className="notice">
                   {witnesses.unsupportedReasons.join(" ") || <>Register an active signer in <a href="/settings">Settings</a> to send transactions.</>}
                 </div>}
@@ -168,15 +174,15 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                 <div className="builder-submit">
                   <p>Approve two signatures while the app prepares your transaction.</p>
                   <Button disabled={!valid || busy || !snapshot || !!pending.length} onClick={() => {
-                    if (leaf) { setStageAccountId(record.id); accounts.execute.mutate({ record, leaf, target: target as Address, value: parseEther(value), data: data as Hex, permission: permission as Hex, sponsor }); }
+                    if (leaf) { setStageAccountId(record.id); accounts.execute.mutate({ record, leaf, target: target as Address, value: parseEther(value), data: data as Hex, permission: permission as Hex, sponsor, authMode: method }); }
                   }}>{busy ? "Preparing transaction…" : "Prove & send"}<ArrowUpRight size={16} aria-hidden="true" /></Button>
                 </div>
                 {accounts.stage && stageAccountId === record.id && <div role="status" className="transaction-status">{accounts.stage}</div>}
                 {pending.map(p => <div key={`${p.userOpHash}:${p.signatureHash}`} className="notice pending-transaction">
                   <strong>Pending transaction</strong><div className="mono">{p.userOpHash}</div>
                   <div className="row"><Button variant="outline" disabled={busy} onClick={() => { setStageAccountId(record.id); accounts.retry.mutate(p); }}>Check / retry</Button>
-                    <Button variant="outline" disabled={busy || !leaf || !matchingWallet || !validBytes(permission)} onClick={() => {
-                      if (leaf) { setStageAccountId(record.id); accounts.refresh.mutate({ pending: p, leaf, sponsor, permission: permission as Hex }); }
+                    <Button variant="outline" disabled={busy || !leaf || !canSign || !validBytes(permission)} onClick={() => {
+                      if (leaf) { setStageAccountId(record.id); accounts.refresh.mutate({ pending: p, leaf, sponsor, permission: permission as Hex, authMode: method }); }
                     }}>Refresh proof</Button></div>
                   <p>A refreshed proof keeps the same transaction and nonce. Only one attempt can execute.</p>
                 </div>)}
