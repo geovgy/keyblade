@@ -58,7 +58,8 @@ export function RegistryPanel({ scope, identity, registry }: {
     ? connected?.toLowerCase() === scope.wallet.toLowerCase()
     : !!chosenOwner && (!!chosenOwner.passkey || !!connected && BigInt(chosenOwner.leaf.keystore.signer.address) === BigInt(connected));
   const busy = registry.change.isPending || registry.resolve.isPending || enrolling;
-  const blocked = busy || !registry.data || missingHistory || recovery.pending.length > 0 || !canAuthorize;
+  const editingBlocked = busy || !registry.data || missingHistory || recovery.pending.length > 0;
+  const blocked = editingBlocked || !canAuthorize;
   const passkeyAddress = selectedCredential?.signerAddress ?? "";
   const effectiveSigner = bootstrap ? scope.wallet : auth === "passkey" ? passkeyAddress : signer;
   const effectiveEcdsa = auth === "passkey" ? false : ecdsa;
@@ -78,6 +79,7 @@ export function RegistryPanel({ scope, identity, registry }: {
   function openEditor(action: "register" | "change" | "revoke", leaf?: KeystoreLeafRecord) {
     registry.change.reset();
     setConfirmed("");
+    setOwnerChoice("");
     setSelected(leaf ? leafId(leaf) : "");
     setSigner(leaf ? signerAddress(leaf) : bootstrap ? scope.wallet : "");
     setOwner(leaf?.keystore.signer.is_owner ?? bootstrap);
@@ -132,8 +134,6 @@ export function RegistryPanel({ scope, identity, registry }: {
     </div>
     {bootstrap && <div className="notice signer-notice">Register your first signer to get started. Its address is your identity wallet; keep Owner and ECDSA enabled to manage your keystore.</div>}
     {missingHistory && <div role="alert" className="notice signer-notice">This keystore is already registered. Import its recovery history below to restore the signer list.</div>}
-    {!bootstrap && !!ownerChoices.length && <label>Authorize signer changes with<select aria-label="Owner authorization" value={chosenOwner?.id ?? ""} disabled={busy} onChange={event => setOwnerChoice(event.target.value)}>{ownerChoices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}</select></label>}
-    {!canAuthorize && !registry.isPending && !missingHistory && <div className="notice signer-notice">{bootstrap ? `Connect ${scope.wallet} to register your first signer.` : "Choose a saved passkey owner or connect an active owner wallet. Import recovery metadata to use an existing passkey."}</div>}
     {witnesses.unsupportedReasons.map(reason => <div role="alert" className="notice signer-notice" key={reason}>{reason}</div>)}
     <div className="signer-table-scroll">
       <table className="signer-table" aria-label="Keystore signers" aria-busy={registry.isFetching}>
@@ -145,8 +145,8 @@ export function RegistryPanel({ scope, identity, registry }: {
               {BigInt(leaf.keystore.signer.permission_hash) !== 0n && <code className="permission-hash" title="Registered permission hash">{toHex(BigInt(leaf.keystore.signer.permission_hash), { size: 32 })}</code>}
             </td>
             <td><span className={`role-badge${leaf.keystore.signer.is_owner ? " owner" : ""}`}>{leaf.keystore.signer.is_owner && <ShieldCheck size={12} aria-hidden="true" />}{leaf.keystore.signer.is_owner ? "Owner" : "Signer"}</span></td>
-            <td><div className="signer-actions"><Button variant="outline" size="sm" disabled={blocked} onClick={() => openEditor("change", leaf)} aria-label={`Change signer ${signerAddress(leaf)}`}><Pencil size={13} aria-hidden="true" /> Change</Button>
-              <Button variant="outline" size="sm" className="danger-action" disabled={blocked} onClick={() => openEditor("revoke", leaf)} aria-label={`Revoke signer ${signerAddress(leaf)}`}><Trash2 size={13} aria-hidden="true" /> Revoke</Button></div></td>
+            <td><div className="signer-actions"><Button variant="outline" size="sm" disabled={editingBlocked} onClick={() => openEditor("change", leaf)} aria-label={`Change signer ${signerAddress(leaf)}`}><Pencil size={13} aria-hidden="true" /> Change</Button>
+              <Button variant="outline" size="sm" className="danger-action" disabled={editingBlocked} onClick={() => openEditor("revoke", leaf)} aria-label={`Revoke signer ${signerAddress(leaf)}`}><Trash2 size={13} aria-hidden="true" /> Revoke</Button></div></td>
           </tr>)}
           {!signers.length && <tr><td colSpan={4} className="signers-empty">{registry.isPending ? "Loading signers…" : registry.error ? "Could not load signers. Try refreshing." : missingHistory ? "Restore your recovery file to see your signers." : "No active signers. Register a signer to authorize your accounts."}</td></tr>}
         </tbody>
@@ -166,6 +166,8 @@ export function RegistryPanel({ scope, identity, registry }: {
       </>}
       {losesOwner && <div role="alert" className="notice">This changes the last available owner. Keep a working owner to retain access; a recovery backup cannot restore revoked access.</div>}
       {editor !== "register" && !previous && <div role="alert" className="notice">This signer is no longer active. Close the form and refresh the list.</div>}
+      {!bootstrap && !!ownerChoices.length && <label>Authorize with<select aria-label="Owner authorization" value={chosenOwner?.id ?? ""} disabled={busy} onChange={event => setOwnerChoice(event.target.value)}>{ownerChoices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}</select><span className="field-help">Choose an existing owner to approve this transaction.</span></label>}
+      {!canAuthorize && !registry.isPending && !missingHistory && <div role="alert" className="notice">{bootstrap ? `Connect ${scope.wallet} to register your first signer.` : chosenOwner ? `Connect ${signerAddress(chosenOwner.leaf)} to authorize this transaction.` : "Connect an active owner wallet or import recovery metadata to use an existing owner passkey."}</div>}
       <div className="row"><Button className={editor === "revoke" ? "danger-button" : undefined} disabled={blocked || (editor !== "revoke" && !valid) || (editor !== "register" && !previous)} onClick={submit}>{busy ? "Working…" : editor === "revoke" ? "Confirm revoke" : editor === "change" ? "Save changes" : "Register signer"}</Button><Button variant="outline" disabled={busy} onClick={() => setEditor(null)}>Cancel</Button></div>
     </div>}
     {registry.change.isPending && <div className="notice signer-notice" role="status" aria-live="polite"><strong>{registry.phase}</strong><p>{Math.floor(registry.elapsed / 60)}m {registry.elapsed % 60}s elapsed.</p>{registry.submittedHash ? <p className="mono">Transaction submitted: {registry.submittedHash}</p> : <p>Browser proof generation can take several minutes. Keep this tab open.</p>}</div>}
