@@ -9,19 +9,6 @@ import {AccountRegistry} from "../../src/core/AccountRegistry.sol";
 import {IAccountRegistry} from "../../src/core/interfaces/IAccountRegistry.sol";
 import {EEZBundlerSimulation} from "../../src/aa/simulation/EEZBundlerSimulation.sol";
 
-contract MockSingleton {
-    fallback() external {
-        assembly {
-            let size := sub(calldatasize(), 32)
-            calldatacopy(0, 32, size)
-            let deployed := create2(0, 0, size, calldataload(0))
-            if iszero(deployed) { revert(0, 0) }
-            mstore(0, deployed)
-            return(12, 20)
-        }
-    }
-}
-
 contract MockRemoteProxy {
     address public immutable originalAddress;
     uint64 public immutable originalRollupId;
@@ -52,13 +39,17 @@ contract MockEEZManager {
 
 contract DeployEEZTest is Test {
     address constant SINGLETON = 0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7;
+    address constant ROLLUPX_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
+    bytes constant DEPLOYER_CODE =
+        hex"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3";
     DeployEEZ deployment;
     MockEEZManager manager;
     EntryPoint ep;
 
     function setUp() public {
         vm.chainId(1);
-        vm.etch(SINGLETON, address(new MockSingleton()).code);
+        vm.etch(SINGLETON, DEPLOYER_CODE);
+        vm.etch(ROLLUPX_DEPLOYER, DEPLOYER_CODE);
         deployment = new DeployEEZ();
         manager = new MockEEZManager();
         ep = new EntryPoint();
@@ -98,6 +89,7 @@ contract DeployEEZTest is Test {
     function testRollupXDeploymentAndRerun() public {
         vm.setEnv("ROLLUPX_CHAIN_ID", "31337");
         vm.chainId(31337);
+        vm.etch(SINGLETON, hex"");
         (address registry, address auth) = deployment.runRollupX();
         assertEq(address(AccountAuthorization(auth).registry()), registry);
         assertGt(address(AccountAuthorization(auth).verifier()).code.length, 0);
@@ -108,12 +100,25 @@ contract DeployEEZTest is Test {
         assertEq(auth, auth2);
     }
 
-    function testMissingSingleton() public {
+    function testMissingRollupXDeployer() public {
         vm.setEnv("ROLLUPX_CHAIN_ID", "31337");
         vm.chainId(31337);
-        vm.etch(SINGLETON, hex"");
-        vm.expectRevert("EEZ: bootstrap Safe singleton factory first");
+        vm.etch(ROLLUPX_DEPLOYER, hex"");
+        vm.expectRevert("EEZ: missing CREATE2 deployer");
         deployment.runRollupX();
+    }
+
+    function testRejectsUnexpectedRollupXDeployerCode() public {
+        vm.chainId(31337);
+        vm.etch(ROLLUPX_DEPLOYER, hex"00");
+        vm.expectRevert("EEZ: unexpected CREATE2 deployer code");
+        deployment.runRollupX();
+    }
+
+    function testMainnetStillRequiresItsFactory() public {
+        vm.etch(SINGLETON, hex"");
+        vm.expectRevert("EEZ: missing CREATE2 deployer");
+        deployment.runMainnet();
     }
 
     function testWrongChain() public {

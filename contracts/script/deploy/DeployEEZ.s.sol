@@ -11,7 +11,6 @@ import {Poseidon2Yul_BN254} from "poseidon2-evm/bn254/yul/Poseidon2Yul.sol";
 import {IVerifier} from "../../src/verifiers/interfaces/IVerifier.sol";
 import {HonkVerifier as RegistrySetVerifier} from "../../src/verifiers/RegistrySetHonkVerifier.sol";
 import {HonkVerifier as AccountSignatureHonkVerifier} from "../../src/verifiers/AccountSignatureHonkVerifier.sol";
-import {SafeSingletonDeployer} from "safe-singleton-deployer-sol/src/SafeSingletonDeployer.sol";
 
 interface IEEZDeploymentManager {
     function computeCrossChainProxyAddress(address originalAddress, uint64 originalRollupId)
@@ -21,19 +20,29 @@ interface IEEZDeploymentManager {
     function getOrCreateCrossChainProxy(address originalAddress, uint64 originalRollupId) external returns (address);
 }
 
-/// @notice Run each phase on its own RPC. No remote CREATE2 or composer deployment is assumed.
+/// @notice Deterministic deployments on each chain. DeployRollupXViaComposer.ts can
+/// route the RollupX phase's exact CREATE2 calls through an L1 EEZ proxy instead.
 contract DeployEEZ is Script {
+    address public constant ROLLUPX_CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
+    address public constant MAINNET_CREATE2_DEPLOYER = 0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7;
+    // Both factories use the canonical salt || initcode interface and return 20 bytes.
+    bytes32 internal constant DEPLOYER_CODEHASH = keccak256(
+        hex"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3"
+    );
+
     function checkChain(uint256 expected) public view {
         require(expected != 0 && block.chainid == expected, "EEZ: wrong chain");
     }
 
-    function deploy(bytes memory code, bytes32 salt) internal returns (address predicted) {
-        require(
-            SafeSingletonDeployer.SAFE_SINGLETON_FACTORY.code.length > 0, "EEZ: bootstrap Safe singleton factory first"
-        );
-        predicted = SafeSingletonDeployer.computeAddress(code, salt);
+    function deploy(bytes memory code, bytes32 salt, address deployer) internal returns (address predicted) {
+        require(deployer.code.length > 0, "EEZ: missing CREATE2 deployer");
+        require(deployer.codehash == DEPLOYER_CODEHASH, "EEZ: unexpected CREATE2 deployer code");
+        predicted = vm.computeCreate2Address(salt, keccak256(code), deployer);
         if (predicted.code.length == 0) {
-            require(SafeSingletonDeployer.broadcastDeploy(code, salt) == predicted, "EEZ: deployment mismatch");
+            vm.broadcast();
+            (bool success, bytes memory result) = deployer.call(abi.encodePacked(salt, code));
+            require(success, "EEZ: CREATE2 deployment failed");
+            require(result.length == 20 && address(bytes20(result)) == predicted, "EEZ: deployment mismatch");
         }
         require(predicted.code.length != 0, "EEZ: missing code");
     }
@@ -42,13 +51,19 @@ contract DeployEEZ is Script {
         checkChain(vm.envUint("ROLLUPX_CHAIN_ID"));
         require(block.chainid != 1, "EEZ: RollupX cannot be mainnet");
         bytes32 salt = vm.envBytes32("SALT");
-        address poseidon = deploy(type(Poseidon2Yul_BN254).creationCode, salt);
-        address registryVerifier = deploy(type(RegistrySetVerifier).creationCode, salt);
-        address authVerifier = deploy(type(AccountSignatureHonkVerifier).creationCode, salt);
-        registry =
-            deploy(abi.encodePacked(type(AccountRegistry).creationCode, abi.encode(poseidon, registryVerifier)), salt);
-        authorization =
-            deploy(abi.encodePacked(type(AccountAuthorization).creationCode, abi.encode(registry, authVerifier)), salt);
+        address poseidon = deploy(type(Poseidon2Yul_BN254).creationCode, salt, ROLLUPX_CREATE2_DEPLOYER);
+        address registryVerifier = deploy(type(RegistrySetVerifier).creationCode, salt, ROLLUPX_CREATE2_DEPLOYER);
+        address authVerifier = deploy(type(AccountSignatureHonkVerifier).creationCode, salt, ROLLUPX_CREATE2_DEPLOYER);
+        registry = deploy(
+            abi.encodePacked(type(AccountRegistry).creationCode, abi.encode(poseidon, registryVerifier)),
+            salt,
+            ROLLUPX_CREATE2_DEPLOYER
+        );
+        authorization = deploy(
+            abi.encodePacked(type(AccountAuthorization).creationCode, abi.encode(registry, authVerifier)),
+            salt,
+            ROLLUPX_CREATE2_DEPLOYER
+        );
         console2.log("ROLLUPX_REGISTRY", registry);
         console2.log("ROLLUPX_AUTHORIZATION", authorization);
     }
@@ -70,12 +85,17 @@ contract DeployEEZ is Script {
         address authProxy = proxy(manager, remoteAuth, uint64(id));
         bytes32 salt = vm.envBytes32("SALT");
         implementation = deploy(
-            abi.encodePacked(type(AccountV08).creationCode, abi.encode(entryPoint, registryProxy, authProxy)), salt
+            abi.encodePacked(type(AccountV08).creationCode, abi.encode(entryPoint, registryProxy, authProxy)),
+            salt,
+            MAINNET_CREATE2_DEPLOYER
         );
         require(address(AccountV08(payable(implementation)).verifier()) == authProxy, "EEZ: wrong verifier");
-        factory = deploy(type(AccountFactory).creationCode, salt);
-        bundlerSimulation =
-            deploy(abi.encodePacked(type(EEZBundlerSimulation).creationCode, abi.encode(entryPoint)), salt);
+        factory = deploy(type(AccountFactory).creationCode, salt, MAINNET_CREATE2_DEPLOYER);
+        bundlerSimulation = deploy(
+            abi.encodePacked(type(EEZBundlerSimulation).creationCode, abi.encode(entryPoint)),
+            salt,
+            MAINNET_CREATE2_DEPLOYER
+        );
         console2.log("AccountV08", implementation);
         console2.log("AccountFactory", factory);
         console2.log("Authorization proxy", authProxy);

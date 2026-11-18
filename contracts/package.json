@@ -1,4 +1,14 @@
 {
   "name": "contracts",
-  "private": true
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy:rollupx:composer": "bun script/deploy/DeployRollupXViaComposer.ts",
+    "test:deploy": "bun test test/deploy",
+    "typecheck:deploy": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "eez-rollupx-sdk": "github:eez-association/eez-rollupX#81404f15e57c699c398538b54447817774c70c1f",
+    "viem": "2.56.3"
+  }
 }
