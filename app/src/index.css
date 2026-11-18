@@ -1,8 +1,8 @@
 @import "tailwindcss";
 :root {
-  font-family: "DM Sans", sans-serif;
-  color: #20352f;
-  background: #f6f7f2;
+  font-family: "Public Sans", sans-serif;
+  color: #292d2b;
+  background: #f4f1eb;
   font-synthesis: none;
   font-weight: 400;
 }
@@ -31,7 +31,7 @@ input,
 textarea {
   width: 100%;
   padding: 12px;
-  border: 1px solid #d9ded4;
+  border: 1px solid #dfdad1;
   border-radius: 8px;
   background: #fff;
   color: inherit;
@@ -44,7 +44,7 @@ label {
 h1,
 h2,
 h3 {
-  font-family: Manrope, sans-serif;
+  font-family: "Public Sans", sans-serif;
 }
 h1 {
   font-size: 48px;
@@ -57,22 +57,22 @@ h2 {
 }
 p {
   line-height: 1.65;
-  color: #6c786f;
+  color: #655334;
 }
 .button {
   border: 0;
   border-radius: 8px;
   padding: 12px 18px;
-  background: #203f32;
+  background: #292d2b;
   color: white;
   font-weight: 600;
 }
 .button.secondary {
-  background: #edf0e7;
-  color: #294333;
+  background: #f4f1eb;
+  color: #292d2b;
 }
 :focus-visible {
-  outline: 3px solid #83a36c;
+  outline: 3px solid #716b61;
   outline-offset: 3px;
 }
 @theme inline {
@@ -87,12 +87,26 @@ p {
   --color-ring: var(--ring);
 }
 :root {
-  --background: #f6f7f2;
-  --foreground: #20352f;
-  --primary: #203f32;
+  --background: #f4f1eb;
+  --foreground: #292d2b;
+  --primary: #292d2b;
   --primary-foreground: #fff;
   --card: #fff;
-  --muted: #edf0e7;
-  --input: #d9ded4;
-  --ring: #83a36c;
+  --muted: #f4f1eb;
+  --input: #dfdad1;
+  --ring: #716b61;
 }
+@font-face { font-family: "Public Sans"; src: url("/fonts/public-sans.ttf") format("truetype"); font-style: normal; font-weight: 100 900; font-display: swap; }
+:root { background: #f4f1eb; --background: #f4f1eb; --foreground: #292d2b; --primary: #292d2b; --primary-foreground: #fff; --card: #fdfcf9; --muted: #ebe6dd; --input: #d5cec2; --ring: #a17c3b; }
+h1,h2,h3 { font-weight: 500; }
+input, textarea, select { border-radius: 5px; caret-color: #8a682c; }
+input::placeholder, textarea::placeholder { color: #777166; opacity: 1; }
+input:hover, textarea:hover, select:hover { border-color: #b5aa96; }
+.button { border-radius: 5px; }
+.button:hover { background: #454a46; }
+.button.secondary:hover { background: #dfdad1; }
+::selection { background: #ddd0b5; color: #292d2b; }
+* { scrollbar-color: #b5aa96 #f4f1eb; scrollbar-width: thin; }
+a { text-underline-offset: 3px; }
+code, .account-balance { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: no-preference) { .main-nav a::after { transition: background-color 180ms ease-out; } button, .button { transition: background-color 180ms ease-out, border-color 180ms ease-out; } }

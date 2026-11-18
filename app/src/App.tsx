@@ -1,6 +1,6 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { ConnectKitButton } from "connectkit";
-import { Check, Copy, LayoutDashboard, Settings, ShieldCheck } from "lucide-react";
+import { ArrowUpRight, Check, Copy, LayoutDashboard, Settings, ShieldCheck } from "lucide-react";
 import { toHex } from "viem";
 import { config, missingConfig } from "./lib/config";
 import { localIdentities } from "./lib/storage";
@@ -53,8 +53,8 @@ export default function App() {
   return (
     <div className="shell">
       <header className="app-header">
-        <a className="brand" href="/" onClick={event => navigate(event, "accounts")} aria-label="Keystore home">
-          <span>◈</span> keystore
+        <a className="brand" href="/" onClick={event => navigate(event, "accounts")} aria-label="EEZ Keystore home">
+          <img className="brand-mark" src="/keystore.svg" alt="" /> <span>EEZ Keystore</span>
         </a>
         <nav className="main-nav" aria-label="Main navigation">
           <a href="/" onClick={event => navigate(event, "accounts")} aria-current={page === "accounts" ? "page" : undefined}>
@@ -64,13 +64,14 @@ export default function App() {
             <Settings size={16} aria-hidden="true" /> Settings
           </a>
         </nav>
-        <div className="wallet-connect"><ConnectKitButton /></div>
+        <div className="wallet-connect"><ConnectKitButton.Custom>{({ isConnected, show, truncatedAddress }) => (
+          <button type="button" className="wallet-button" onClick={show}>{isConnected ? truncatedAddress : "Connect wallet"}<ArrowUpRight size={15} aria-hidden="true" /></button>
+        )}</ConnectKitButton.Custom></div>
       </header>
       <main>
         <div className="intro page-intro">
           <div>
-            <div className="eyebrow">Private authorization · EEZ</div>
-            <h1>{page === "settings" ? "Settings." : "Your accounts."}</h1>
+            <h1>{page === "settings" ? "Settings" : "Your accounts"}</h1>
             <p>{page === "settings"
               ? "Manage the signers and permissions in your keystore."
               : "Your keystore, your stealth accounts. Manage balances and send transactions."}</p>
@@ -85,7 +86,7 @@ export default function App() {
           {identity && scope ? <>
             <section className="panel account-overview" aria-label="Keystore account">
               <div className="overview-title"><span className="overview-icon"><ShieldCheck size={22} aria-hidden="true" /></span>
-                <div><div className="eyebrow">Your keystore</div><h2>Account address</h2></div>
+                <div><h2>Account address</h2></div>
                 <a className="text-link" href="/settings" onClick={event => navigate(event, "settings")}><Settings size={15} aria-hidden="true" /> Manage signers</a>
               </div>
               <div className="overview-address"><code>{accountAddress}</code>
@@ -103,10 +104,10 @@ export default function App() {
             {registry.error && <div role="alert" className="notice">{errorText(registry.error)}</div>}
             <AccountsPanel key={scopeKey} scope={scope} identity={identity} snapshot={registry.data?.snapshot} />
           </> : <section className="panel onboarding-empty">
-            <span className="builder-empty-icon"><ShieldCheck size={28} aria-hidden="true" /></span>
-            <h2>Open your keystore</h2>
+            <div className="empty-emblem"><img src="/keystore.svg" alt="" /></div>
+            <div className="onboarding-content"><h2>Open your keystore</h2>
             <p>Connect your wallet, then recover your identity or import a recovery file in Settings to see your accounts.</p>
-            <a className="button" href="/settings" onClick={event => navigate(event, "settings")}>Open Settings</a>
+            <a className="button" href="/settings" onClick={event => navigate(event, "settings")}>Open Settings <ArrowUpRight size={16} aria-hidden="true" /></a></div>
           </section>}
         </section>
 
@@ -116,7 +117,7 @@ export default function App() {
           {config.localDemo && <details className="panel utility-panel"><summary>Local test network &amp; faucet</summary><LocalDemo /></details>}
         </section>
       </main>
-      <footer>EEZ KEYSTORE / Browser-local recovery · Proofs created in your browser</footer>
+      <footer><span>Keystore <span className="footer-divider">/</span> EEZ</span><span>Browser-local recovery · Proofs created in your browser</span></footer>
     </div>
   );
 }

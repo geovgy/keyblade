@@ -11,7 +11,16 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <WagmiProvider config={walletConfig}>
       <QueryClientProvider client={client}>
-        <ConnectKitProvider>
+        <ConnectKitProvider customTheme={{
+          "--ck-font-family": '"Public Sans", sans-serif',
+          "--ck-border-radius": "7px",
+          "--ck-body-background": "#fdfcf9",
+          "--ck-body-color": "#292d2b",
+          "--ck-primary-button-background": "#f4f1eb",
+          "--ck-primary-button-color": "#292d2b",
+          "--ck-primary-button-hover-background": "#ebe6dd",
+          "--ck-focus-color": "#a17c3b",
+        }}>
           <App />
         </ConnectKitProvider>
       </QueryClientProvider>
