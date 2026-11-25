@@ -11,6 +11,7 @@ import {
 } from "viem";
 import { UserOperationReceiptNotFoundError } from "viem/account-abstraction";
 import { config } from "../lib/config";
+import { savedStealthAccounts } from "../lib/stealth-accounts";
 import { executionChain } from "../lib/wallet";
 import { credentialForSigner } from "../lib/passkey";
 import { provePasskey } from "../lib/webauthn";
@@ -404,12 +405,7 @@ export function useAccounts(
     refresh,
     stage,
     revision,
-    accounts: readRecovery(scope).accounts.filter(
-      (a) =>
-        a.executionChainId === config.executionChainId &&
-        a.factory.toLowerCase() === config.factory?.toLowerCase() &&
-        a.implementation.toLowerCase() === config.implementation?.toLowerCase(),
-    ),
+    accounts: savedStealthAccounts(readRecovery(scope).accounts, identity.accountAddress),
     pending: readPending(),
   };
 }

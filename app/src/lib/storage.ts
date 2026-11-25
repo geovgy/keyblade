@@ -9,6 +9,7 @@ import {
 } from "./keystore";
 import { restorePending, type PendingOperation, type AARecord } from "./aa";
 import { mergePasskeys, type PasskeyCredential } from "./passkey";
+import { decodeSignerPermission, signerPermissionHash } from "./signer-permission";
 export type RecoveryScope = {
   chainId: number;
   registry: string;
@@ -29,6 +30,7 @@ export type RecoveryData = {
   leaves: KeystoreLeafRecord[];
   accounts: SavedStealthAccount[];
   passkeys: PasskeyCredential[];
+  permissions?: Record<string, Hex>;
   operations: {
     factory: string;
     implementation: string;
@@ -146,6 +148,13 @@ export function parseRecovery(raw: string, scope: RecoveryScope): RecoveryData {
     data.passkeys ??= [];
     if (!Array.isArray(data.passkeys)) throw new Error();
     data.passkeys = mergePasskeys([], data.passkeys);
+    if (data.permissions !== undefined) {
+      if (!data.permissions || typeof data.permissions !== "object" || Array.isArray(data.permissions)) throw new Error();
+      for (const [hash, permission] of Object.entries(data.permissions)) {
+        if (typeof permission !== "string" || !/^0x(?:[\da-fA-F]{2})+$/.test(permission) || String(signerPermissionHash(permission)) !== hash) throw new Error();
+        decodeSignerPermission(permission);
+      }
+    }
     if (!Array.isArray(data.operations)) throw new Error();
     for (const op of data.operations) {
       if (!isAddress(op.factory) || !isAddress(op.implementation))
@@ -200,8 +209,14 @@ export function appendConfirmedLeaf(
   saveRecovery(data);
   if (leaf.nonce === "0" && data.identity?.generatedWallet) discardSetupWalletKey(scope);
 }
-export function savePendingWrite(scope: RecoveryScope, pending: PendingWrite) {
+export function savePendingWrite(scope: RecoveryScope, pending: PendingWrite, permission?: Hex) {
   const data = readRecovery(scope);
+  if (permission) {
+    const hash = String(signerPermissionHash(permission));
+    if (hash !== pending.record.keystore.signer.permission_hash)
+      throw new Error("Permission does not match signer leaf");
+    data.permissions = { ...data.permissions, [hash]: permission };
+  }
   data.pending = [...data.pending.filter((p) => p.id !== pending.id), pending];
   saveRecovery(data);
 }
@@ -318,6 +333,7 @@ export function importRecovery(data: RecoveryData) {
     ),
     accounts: [...accounts.values()],
     passkeys: mergePasskeys(current.passkeys, data.passkeys),
+    permissions: { ...current.permissions, ...data.permissions },
     operations: [...operations.values()],
   });
 }

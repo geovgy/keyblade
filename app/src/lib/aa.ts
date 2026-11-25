@@ -177,13 +177,13 @@ export class UserOperationNonceChangedError extends Error {
 import {
   createPublicClient,
   http,
-  decodeAbiParameters,
   keccak256,
   type Chain,
 } from "viem";
 import { createBundlerClient } from "viem/account-abstraction";
 import { createPimlicoClient } from "permissionless/clients/pimlico";
-import { entryPointAbi, permissionParameters } from "./abi";
+import { entryPointAbi } from "./abi";
+import { decodeSignerPermission, signerPermissionHash } from "./signer-permission";
 import {
   accountAddress as keystoreAddress,
   type KeystoreLeafRecord,
@@ -467,15 +467,13 @@ export function createAAService(
     const isOwner = request.ownerLeaf.keystore.signer.is_owner;
     const permission = request.permission ?? "0x";
     if (
-      (permission === "0x"
-        ? 0n
-        : BigInt(keccak256(permission).slice(0, 42))) !==
+      signerPermissionHash(permission) !==
       BigInt(request.ownerLeaf.keystore.signer.permission_hash)
     )
       throw new Error("Permission does not match signer leaf");
     if (!isOwner) {
       if (permission === "0x") throw new Error("Permission required");
-      const [p] = decodeAbiParameters(permissionParameters, permission);
+      const p = decodeSignerPermission(permission);
       const block = await clients.public.getBlock();
       if (
         !sameAddress(p.account, r.aaAddress) ||

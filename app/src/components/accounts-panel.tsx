@@ -9,6 +9,8 @@ import type { RecoveryScope } from "../lib/storage";
 import type { RegistrySnapshot } from "../lib/registry";
 import { readRecovery } from "../lib/storage";
 import { credentialForSigner, isPasskeySigner } from "../lib/passkey";
+import { signerPermissionHash } from "../lib/signer-permission";
+import { stealthAccountName } from "../lib/stealth-accounts";
 import { inspectWitnesses } from "../hooks/witnesses";
 import { useAccounts } from "../hooks/useAccounts";
 import { useAccountBalances } from "../hooks/useAccountBalances";
@@ -34,28 +36,34 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   const [target, setTarget] = useState("");
   const [value, setValue] = useState("0");
   const [data, setData] = useState("0x");
-  const [permission, setPermission] = useState("0x");
+  const [manualPermission, setManualPermission] = useState<{ signer: string; value: string }>();
   const [sponsor, setSponsor] = useState(false);
   const [stageAccountId, setStageAccountId] = useState("");
   const [copied, setCopied] = useState("");
   const [copyError, setCopyError] = useState("");
   const record = accounts.accounts.find(a => a.id === accountId) ?? accounts.accounts[0];
   const selectedBalance = balances[accounts.accounts.findIndex(account => account.id === record?.id)];
+  const recovery = readRecovery(scope);
   const witnesses = inspectWitnesses(
     snapshot,
-    readRecovery(scope).leaves.filter(l => l.keystore.signer.ecdsa_enabled || isPasskeySigner(l.keystore.signer)),
+    recovery.leaves.filter(l => l.keystore.signer.ecdsa_enabled || isPasskeySigner(l.keystore.signer)),
     identity.nullifyingSecret,
   );
   const leaves = witnesses.usable;
   const leaf = leaves.find(l => `${l.epoch}:${l.leafIndex}` === leafId) ??
     leaves.find(l => connected && BigInt(l.keystore.signer.address) === BigInt(connected)) ?? leaves[0];
   const selectedLeafId = leaf ? `${leaf.epoch}:${leaf.leafIndex}` : "";
+  const permissionHash = leaf ? BigInt(leaf.keystore.signer.permission_hash) : 0n;
+  const registeredPermission = recovery.permissions?.[String(permissionHash)];
+  const permission = manualPermission?.signer === selectedLeafId ? manualPermission.value.replace(/^0X/, "0x") : registeredPermission ?? "0x";
+  const validPermission = !!leaf && (leaf.keystore.signer.is_owner || permission !== "0x") && validBytes(permission) &&
+    signerPermissionHash(permission as Hex) === permissionHash;
   const pending = record ? accounts.pending.filter(p =>
     p.operation.sender.toLowerCase() === record.aaAddress.toLowerCase()) : [];
   const busy = accounts.execute.isPending || accounts.retry.isPending || accounts.refresh.isPending;
   const matchingWallet = !!leaf && !!connected && BigInt(leaf.keystore.signer.address) === BigInt(connected);
   const method = authMode || (leaf?.keystore.signer.ecdsa_enabled ? "ecdsa" : "passkey");
-  const credential = leaf ? credentialForSigner(readRecovery(scope).passkeys, leaf.keystore.signer, window.location.hostname) : undefined;
+  const credential = leaf ? credentialForSigner(recovery.passkeys, leaf.keystore.signer, window.location.hostname) : undefined;
   const canSign = method === "passkey" ? !!credential : matchingWallet && !!leaf?.keystore.signer.ecdsa_enabled;
   const preload = accounts.preload;
   const canPreload = !!record && canSign;
@@ -65,11 +73,11 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   let valid = false;
   try {
     valid = !!record && !!leaf && canSign && isAddress(target) &&
-      parseEther(value) >= 0n && validBytes(data) && validBytes(permission);
+      parseEther(value) >= 0n && validBytes(data) && validPermission;
   } catch { /* Invalid form values keep submission disabled. */ }
   function selectAccount(id: string) {
     setAccountId(id);
-    setTarget(""); setValue("0"); setData("0x"); setPermission("0x");
+    setTarget(""); setValue("0"); setData("0x"); setManualPermission(undefined);
     setSponsor(false); setCopyError("");
     accounts.execute.reset(); accounts.retry.reset(); accounts.refresh.reset();
   }
@@ -107,7 +115,7 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                 onClick={() => selectAccount(account.id)}>
                 <span className="account-avatar"><Wallet size={18} aria-hidden="true" /></span>
                 <span className="account-list-text">
-                  <strong>Account {String(index + 1).padStart(2, "0")}</strong>
+                  <strong>{stealthAccountName(index)}</strong>
                   <span className="account-address-short">{shortAddress(account.aaAddress)}</span>
                   <span className="account-balance">{balance?.isError ? "Balance unavailable" : balance?.data !== undefined ? `${formatEther(balance.data)} ETH` : "Loading balance…"}</span>
                 </span>
@@ -148,10 +156,10 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                 <label>
                   <span className="field-label"><ShieldCheck size={15} aria-hidden="true" />Registered signer
                     <span className="field-label-note">{leaves.length} active</span></span>
-                  <select value={selectedLeafId} onChange={event => { setLeafId(event.target.value); setAuthMode(""); setPermission("0x"); }} disabled={busy || !leaves.length}>
+                  <select value={selectedLeafId} onChange={event => { setLeafId(event.target.value); setAuthMode(""); setManualPermission(undefined); }} disabled={busy || !leaves.length}>
                     {!leaves.length && <option value="">{snapshot ? "No active signer available" : "Loading signers…"}</option>}
                     {leaves.map(l => <option key={`${l.epoch}:${l.leafIndex}`} value={`${l.epoch}:${l.leafIndex}`}>
-                      {signerAddress(l.keystore.signer.address)} · {isPasskeySigner(l.keystore.signer) ? "Passkey" : "Wallet"} · {l.keystore.signer.is_owner ? "Owner" : "Signer"}
+                      {signerAddress(l.keystore.signer.address)} · {isPasskeySigner(l.keystore.signer) ? "Passkey" : "Wallet"} · {l.keystore.signer.is_owner ? "Owner" : "Limited access"}
                     </option>)}
                   </select>
                 </label>
@@ -167,11 +175,12 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                 </div>
                 <label>Calldata<textarea className="calldata-input" value={data} rows={4} spellCheck={false} disabled={busy} onChange={e => setData(e.target.value)} /></label>
                 <p className="field-help">Use 0x for a transfer, or paste encoded calldata to call a contract.</p>
+                {leaf && !validPermission && <p className="field-help signer-help">{permissionHash === 0n && !leaf.keystore.signer.is_owner ? "This signer has no execution permission." : "Enter this signer’s registered permission under Permissions & gas options."}</p>}
                 <details className="transaction-options">
                   <summary>Permissions &amp; gas options</summary>
                   <div className="transaction-options-content">
-                    <label>Encoded permission<Input value={permission} disabled={busy} onChange={e => setPermission(e.target.value)} /></label>
-                    <p className="field-help">Unrestricted owner: 0x. Other signers must provide their registered permission.</p>
+                    <label>Encoded permission<Input value={permission} disabled={busy} onChange={e => setManualPermission({ signer: selectedLeafId, value: e.target.value })} /></label>
+                    <p className="field-help">{registeredPermission ? "Loaded from your signer’s recovery data." : "Use 0x for an unrestricted owner. For a signer with account limits, enter its registered permission."}</p>
                     {config.sponsorshipEnabled && <label className="sponsor-option"><input type="checkbox" checked={sponsor} disabled={busy} onChange={e => setSponsor(e.target.checked)} />Request gas sponsorship</label>}
                     <p className="field-help">{config.localDemo ? "Fund this account address using the local faucet before sending." : config.sponsorshipEnabled ? "Fund this account for gas unless sponsorship is available." : "Fund this account for gas before sending."}</p>
                   </div>
@@ -186,7 +195,7 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                 {pending.map(p => <div key={`${p.userOpHash}:${p.signatureHash}`} className="notice pending-transaction">
                   <strong>Pending transaction</strong><div className="mono">{p.userOpHash}</div>
                   <div className="row"><Button variant="outline" disabled={busy} onClick={() => { setStageAccountId(record.id); accounts.retry.mutate(p); }}>Check / retry</Button>
-                    <Button variant="outline" disabled={busy || !leaf || !canSign || !validBytes(permission)} onClick={() => {
+                    <Button variant="outline" disabled={busy || !leaf || !canSign || !validPermission} onClick={() => {
                       if (leaf) { setStageAccountId(record.id); accounts.refresh.mutate({ pending: p, leaf, sponsor, permission: permission as Hex, authMode: method }); }
                     }}>Refresh proof</Button></div>
                   <p>A refreshed proof keeps the same transaction and nonce. Only one attempt can execute.</p>

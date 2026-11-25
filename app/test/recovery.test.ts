@@ -8,6 +8,7 @@ import {
 } from "../src/lib/keystore";
 import { serializePending, type Operation } from "../src/lib/aa";
 import {
+  appendConfirmedLeaf,
   emptyRecovery,
   importRecovery,
   localIdentities,
@@ -15,12 +16,14 @@ import {
   readRecovery,
   saveRecovery,
   savePasskey,
+  savePendingWrite,
   type RecoveryScope,
 } from "../src/lib/storage";
 import { savedReplacement } from "../src/hooks/registryRecovery";
 import { registryQueryKey } from "../src/hooks/useRegistry";
 import { passkeyFixture } from "../../circuits/test/passkey-fixture";
 import { passkeySignerAddress } from "../src/lib/passkey";
+import { encodeSignerPermission, signerPermissionHash } from "../src/lib/signer-permission";
 const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
 const values = new Map<string, string>();
 const storage = {
@@ -94,6 +97,22 @@ function leaf(nonce: string, index: string, owner = true) {
     registryLeaf: String(registryLeaf(keystore)),
   };
 }
+test("permission details survive confirmation and an older recovery import", () => {
+  const permission = encodeSignerPermission({ account: wallet, startTime: "", endTime: "", callData: "0x" });
+  const record = leaf("1", "1", false);
+  const hash = String(signerPermissionHash(permission));
+  record.keystore.signer.permission_hash = hash;
+  record.registryLeaf = String(registryLeaf(record.keystore));
+  saveRecovery(fixture());
+  expect(() => savePendingWrite(scope, { id: "wrong", record: leaf("1", "1") }, permission)).toThrow("does not match");
+  savePendingWrite(scope, { id: "limited", record }, permission);
+  expect(readRecovery(scope).permissions).toEqual({ [hash]: permission });
+  appendConfirmedLeaf(scope, record, "limited");
+  importRecovery({ ...fixture(), leaves: [record] });
+  expect(readRecovery(scope).permissions).toEqual({ [hash]: permission });
+  const tampered = { ...readRecovery(scope), permissions: { "1": permission } };
+  expect(() => parseRecovery(JSON.stringify(tampered), scope)).toThrow("invalid");
+});
 test("import merges all confirmed history and does not resurrect a confirmed draft", () => {
   const current = fixture();
   current.leaves = [leaf("0", "0")];

@@ -246,9 +246,32 @@ select {
 .signer-editor > p { font-size: 13px; margin: 0; }
 .signer-editor .field-help { font-size: 11px; color: #716b61; line-height: 1.6; }
 .signer-editor input:not([type="checkbox"]) { font-family: monospace; font-size: 12px; }
-.signer-flags { gap: 24px; }
-.signer-flags label { display: flex; align-items: center; gap: 8px; }
-.signer-hash-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.signer-access, .permission-times { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.signer-access legend, .signer-permission legend { margin-bottom: 8px; font-size: 13px; font-weight: 500; }
+.signer-access label { display: flex; align-items: flex-start; padding: 12px; background: #fdfcf9; border: 1px solid #dfdad1; border-radius: 5px; cursor: pointer; }
+.signer-access label:has(input:checked) { background: #f4f1eb; border-color: #b8a47e; }
+.signer-access label > span { display: grid; gap: 4px; }
+.signer-access input { width: auto; margin-top: 3px; accent-color: #655334; }
+.signer-fallback { display: grid; gap: 5px; }
+.signer-fallback label { display: flex; align-items: center; }
+.signer-permission { display: grid; gap: 15px; min-width: 0; }
+.stealth-account-picker { display: grid; gap: 8px; min-width: 0; }
+.stealth-account-search { position: relative; }
+.stealth-account-search input { padding-right: 34px; }
+.stealth-account-search > svg { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; color: #716b61; }
+.stealth-account-options { position: absolute; z-index: 1; inset-inline: 0; top: calc(100% + 4px); overflow: hidden; background: #fdfcf9; border: 1px solid #dfdad1; border-radius: 5px; }
+.stealth-account-options ul { max-height: 240px; overflow-y: auto; overscroll-behavior: contain; }
+.stealth-account-options li { display: grid; gap: 4px; padding: 9px 12px; font-size: 13px; cursor: pointer; }
+.stealth-account-options li:hover, .stealth-account-options li[aria-selected="true"] { background: #f4f1eb; }
+.stealth-account-options code { font-size: 11px; color: #716b61; overflow-wrap: anywhere; }
+.stealth-account-options p { margin: 0; padding: 9px 12px; }
+.permission-time { display: grid; align-content: start; justify-items: start; gap: 8px; min-width: 0; }
+.permission-time-control { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; max-width: 100%; }
+.permission-time-control input { width: auto; min-width: 0; max-width: 100%; }
+.permission-time-control > span { overflow-wrap: anywhere; }
+.signer-permission textarea { font-family: monospace; font-size: 12px; resize: vertical; }
+.signer-legacy-permission { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.signer-legacy-permission p { margin: 0; }
 .backup-reminder { display: block; margin-top: 6px; color: #716b61; font-size: 11px; }
 .utility-panel > summary { cursor: pointer; font-size: 14px; font-weight: 600; }
 .utility-panel > summary > span { margin-left: 12px; font-size: 11px; font-weight: 400; color: #716b61; }
@@ -280,7 +303,7 @@ select {
   .signer-table th:first-child, .signer-table td:first-child { padding-left: 20px; }
   .signer-notice { margin: 0 20px 20px; }
   .signer-editor { padding: 22px 20px; }
-  .signer-hash-fields, .identity-controls { grid-template-columns: 1fr; }
+  .signer-access, .permission-times, .identity-controls { grid-template-columns: 1fr; }
   .utility-panel { padding: 22px 20px; }
   .utility-panel > summary > span { display: block; margin: 8px 0 0; }
   .selected-account-balance strong { font-size: 23px; }

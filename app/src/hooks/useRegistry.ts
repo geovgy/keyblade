@@ -126,6 +126,7 @@ export function useRegistry(scope?: RecoveryScope) {
       owner?: KeystoreLeafRecord;
       previous?: KeystoreLeafRecord;
       passkey?: PasskeyCredential;
+      permission?: `0x${string}`;
     }) => {
       if (!scope || config.deploymentStartBlock === undefined)
         throw new Error("Configure registry and recover identity");
@@ -189,7 +190,7 @@ export function useRegistry(scope?: RecoveryScope) {
         nonce: prepared.nonce,
         registryLeaf: String(registryLeaf(prepared.keystore)),
       };
-      savePendingWrite(scope, { id, record: draft });
+      savePendingWrite(scope, { id, record: draft }, input.permission);
       setPhase("Submitting proof through the app…");
       const response = await fetch("/api/registry", {
         method: "POST",
