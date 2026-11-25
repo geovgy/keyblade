@@ -3,6 +3,7 @@ import { getAddress, zeroHash, type Address } from "viem";
 import { getUserOperationHash } from "viem/account-abstraction";
 import {
   createIdentity,
+  hash,
   makeKeystore,
   registryLeaf,
 } from "../src/lib/keystore";
@@ -14,9 +15,12 @@ import {
   localIdentities,
   parseRecovery,
   readRecovery,
+  renameIdentity,
+  renameStealthAccount,
   saveRecovery,
   savePasskey,
   savePendingWrite,
+  saveStealthAccount,
   type RecoveryScope,
 } from "../src/lib/storage";
 import { savedReplacement } from "../src/hooks/registryRecovery";
@@ -62,6 +66,45 @@ const registry = getAddress("0x1234567890abcdef1234567890abcdef12345678");
 const scope: RecoveryScope = { chainId: 42, registry, wallet };
 const identity = createIdentity(wallet, `0x${"01".repeat(64)}1b`);
 const fixture = () => ({ ...emptyRecovery(scope), identity });
+test("nicknames survive recovery export and local edits take precedence on import", () => {
+  saveRecovery(fixture());
+  const account = {
+    id: "account",
+    blinding: "7",
+    aaAddress: wallet,
+    accountAddress: String(hash([identity.accountAddress, 7n])),
+    keystoreAccount: identity.accountAddress,
+    factory: registry,
+    implementation: registry,
+    executionChainId: 1,
+    sourceChainId: String(scope.chainId),
+    factoryNonce: "0",
+  };
+  saveStealthAccount(scope, account);
+  const legacy = readRecovery(scope);
+
+  renameIdentity(scope, "  Work  ");
+  renameStealthAccount(scope, account, "  Treasury  ");
+  const backup = parseRecovery(JSON.stringify(readRecovery(scope)), scope);
+  expect(backup.identity).toEqual(identity);
+  expect(backup.identityNickname).toBe("Work");
+  expect(backup.accounts).toEqual([{ ...account, nickname: "Treasury" }]);
+
+  importRecovery(legacy);
+  expect(readRecovery(scope).identityNickname).toBe("Work");
+  expect(readRecovery(scope).accounts).toEqual(backup.accounts);
+
+  renameIdentity(scope, "");
+  renameStealthAccount(scope, account, " ");
+  importRecovery(backup);
+  expect(readRecovery(scope).identityNickname).toBe("");
+  expect(readRecovery(scope).accounts[0].nickname).toBe("");
+
+  values.clear();
+  importRecovery(backup);
+  expect(readRecovery(scope).identityNickname).toBe("Work");
+  expect(readRecovery(scope).accounts).toEqual(backup.accounts);
+});
 test("passkey metadata survives cancelled registration, recovery export/import and legacy recovery merge", () => {
   saveRecovery(fixture());
   const publicKey = passkeyFixture().assertion.publicKey;

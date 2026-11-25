@@ -10,6 +10,6 @@ export function savedStealthAccounts(accounts: SavedStealthAccount[], keystoreAc
   );
 }
 
-export function stealthAccountName(index: number) {
-  return `Account ${String(index + 1).padStart(2, "0")}`;
+export function stealthAccountName(index: number, nickname?: string) {
+  return nickname || `Account ${String(index + 1).padStart(2, "0")}`;
 }

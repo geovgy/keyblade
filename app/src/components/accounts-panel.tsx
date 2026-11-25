@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useAccount } from "wagmi";
-import { ArrowUpRight, Check, ChevronRight, Copy, Plus, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
+import { ArrowUpRight, Check, ChevronRight, Copy, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, Wallet } from "lucide-react";
 import { errorText } from "../lib/errors";
 import { formatEther, isAddress, maxUint256, parseEther, toHex, type Hex } from "viem";
 import { config } from "../lib/config";
@@ -19,6 +19,7 @@ import { useAccountBalances } from "../hooks/useAccountBalances";
 import { Button } from "./button";
 import { Input } from "./input";
 import { Card } from "./card";
+import { NicknameEditor } from "./nickname-editor";
 
 const shortAddress = (address: string) => `${address.slice(0, 8)}…${address.slice(-6)}`;
 const signerAddress = (address: string) => toHex(BigInt(address), { size: 20 });
@@ -49,9 +50,12 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   const balances = useAccountBalances(accounts.accounts);
   const { address: connected } = useAccount();
   const [accountId, setAccountId] = useState("");
+  const [renaming, setRenaming] = useState(false);
   const [leafId, setLeafId] = useState("");
   const [authMode, setAuthMode] = useState<"ecdsa" | "passkey" | "">("");
   const [calls, setCalls] = useState<CallFields[]>([{ id: 0, ...emptyCall }]);
+  const [expandedCallId, setExpandedCallId] = useState<number>();
+  const callFieldsId = useId();
   const nextCallId = useRef(1);
   const [manualPermission, setManualPermission] = useState<{ signer: string; value: string }>();
   const [sponsor, setSponsor] = useState(false);
@@ -59,7 +63,8 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   const [copied, setCopied] = useState("");
   const [copyError, setCopyError] = useState("");
   const record = accounts.accounts.find(a => a.id === accountId) ?? accounts.accounts[0];
-  const selectedBalance = balances[accounts.accounts.findIndex(account => account.id === record?.id)];
+  const selectedIndex = accounts.accounts.findIndex(account => account.id === record?.id);
+  const selectedBalance = balances[selectedIndex];
   const recovery = readRecovery(scope);
   const witnesses = inspectWitnesses(
     snapshot,
@@ -103,10 +108,19 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   function addCall() {
     const id = nextCallId.current++;
     setCalls(current => [...current, { id, ...emptyCall }]);
+    setExpandedCallId(id);
+  }
+  function removeCall(index: number) {
+    const remaining = calls.filter((_, position) => position !== index);
+    setCalls(remaining);
+    if (expandedCallId === calls[index].id) {
+      setExpandedCallId((remaining[index] ?? remaining[index - 1]).id);
+    }
   }
   function selectAccount(id: string) {
     setAccountId(id);
-    setCalls([{ id: 0, ...emptyCall }]); setManualPermission(undefined);
+    setRenaming(false);
+    setCalls([{ id: 0, ...emptyCall }]); setExpandedCallId(undefined); setManualPermission(undefined);
     setSponsor(false); setCopyError("");
     accounts.execute.reset(); accounts.retry.reset(); accounts.refresh.reset();
   }
@@ -144,7 +158,7 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                 onClick={() => selectAccount(account.id)}>
                 <span className="account-avatar"><Wallet size={18} aria-hidden="true" /></span>
                 <span className="account-list-text">
-                  <strong>{stealthAccountName(index)}</strong>
+                  <strong>{stealthAccountName(index, account.nickname)}</strong>
                   <span className="account-address-short">{shortAddress(account.aaAddress)}</span>
                   <span className="account-balance">{balance?.isError ? "Balance unavailable" : balance?.data !== undefined ? `${formatEther(balance.data)} ETH` : "Loading balance…"}</span>
                 </span>
@@ -170,7 +184,14 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                 <span className="network-tag">{executionChain.name}</span>
               </div>
               <div className="builder-account-address">
-                <code>{record.aaAddress}</code>
+                <div className="builder-account-details">
+                  <strong>{stealthAccountName(selectedIndex, record.nickname)}</strong>
+                  <code>{record.aaAddress}</code>
+                </div>
+                <button type="button" className="icon-action" aria-label="Rename stealth account" title="Rename stealth account"
+                  disabled={busy || renaming} onClick={() => setRenaming(true)}>
+                  <Pencil size={16} aria-hidden="true" />
+                </button>
                 <button type="button" className="copy-address" aria-label="Copy account address" onClick={async () => {
                   try { await navigator.clipboard.writeText(record.aaAddress); setCopied(record.aaAddress); }
                   catch { setCopyError("Could not copy the address. Select it above to copy manually."); }
@@ -178,6 +199,8 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                   {copied === record.aaAddress ? <Check size={16} /> : <Copy size={16} />}
                 </button>
               </div>
+              {renaming && <NicknameEditor key={record.id} label="Stealth account nickname" nickname={record.nickname} disabled={busy}
+                onCancel={() => setRenaming(false)} onSave={nickname => { accounts.rename(record, nickname); setRenaming(false); }} />}
               <div className="selected-account-balance"><span>Available balance</span><strong>{selectedBalance?.isError ? "Balance unavailable" : selectedBalance?.data !== undefined ? <>{formatEther(selectedBalance.data)} <span>ETH</span></> : "Loading…"}</strong>
                 {selectedBalance?.isError && <button type="button" className="text-link" onClick={() => selectedBalance.refetch()}>Retry balance</button>}
               </div>
@@ -199,19 +222,30 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                 </div>}
                 {!!pending.length && <div role="status" className="notice">This account has a pending transaction.{!busy && " Resolve it below before sending another."}</div>}
                 <div className="transaction-calls">
-                  {calls.map((call, index) => (
-                    <fieldset key={call.id} aria-label={batch ? `Call ${index + 1}` : "Transaction call"} className={`transaction-call${batch ? " batch-call" : ""}`} disabled={busy}>
+                  {calls.map((call, index) => {
+                    const callName = `Call #${index + 1}`;
+                    const fieldsId = `${callFieldsId}-${call.id}`;
+                    const expanded = !batch || expandedCallId === call.id;
+                    return <div key={call.id} className={batch ? "batch-call" : undefined}>
                       {batch && <div className="transaction-call-heading">
-                        <h4>Call {index + 1}</h4>
-                        <Button type="button" variant="outline" size="sm" aria-label={`Remove call ${index + 1}`} onClick={() => setCalls(current => current.length > 1 ? current.filter(item => item.id !== call.id) : current)}>Remove</Button>
+                        <h4><button type="button" className="transaction-call-toggle" aria-expanded={expanded} aria-controls={fieldsId}
+                          onClick={() => setExpandedCallId(expanded ? undefined : call.id)}>
+                          <ChevronRight size={16} aria-hidden="true" /> {callName}
+                        </button></h4>
+                        <button type="button" className="icon-action transaction-call-remove" aria-label={`Remove call ${index + 1}`} title={`Remove call ${index + 1}`}
+                          disabled={busy} onClick={() => removeCall(index)}>
+                          <Trash2 size={16} aria-hidden="true" />
+                        </button>
                       </div>}
-                      <div className="transaction-fields">
-                        <label>Destination address<Input value={call.target} placeholder="0x…" spellCheck={false} onChange={e => updateCall(call.id, "target", e.target.value)} /></label>
-                        <label>Amount <span className="amount-input"><Input aria-label="Amount in ETH" value={call.amount} inputMode="decimal" onChange={e => updateCall(call.id, "amount", e.target.value)} /><span>ETH</span></span></label>
-                      </div>
-                      <label>Calldata<textarea className="calldata-input" value={call.data} rows={4} spellCheck={false} onChange={e => updateCall(call.id, "data", e.target.value)} /></label>
-                    </fieldset>
-                  ))}
+                      <fieldset id={fieldsId} aria-label={batch ? callName : "Transaction call"} className="transaction-call" hidden={!expanded} disabled={busy}>
+                        <div className="transaction-fields">
+                          <label>Destination address<Input value={call.target} placeholder="0x…" spellCheck={false} onChange={e => updateCall(call.id, "target", e.target.value)} /></label>
+                          <label>Amount <span className="amount-input"><Input aria-label="Amount in ETH" value={call.amount} inputMode="decimal" onChange={e => updateCall(call.id, "amount", e.target.value)} /><span>ETH</span></span></label>
+                        </div>
+                        <label>Calldata<textarea className="calldata-input" value={call.data} rows={4} spellCheck={false} onChange={e => updateCall(call.id, "data", e.target.value)} /></label>
+                      </fieldset>
+                    </div>;
+                  })}
                   <p className="field-help">Use 0x for a transfer, or paste encoded calldata to call a contract.</p>
                   <div className="row">
                     <Button type="button" variant="outline" size="sm" disabled={busy} onClick={addCall}><Plus size={15} aria-hidden="true" /> Add call</Button>

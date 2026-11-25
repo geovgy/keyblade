@@ -15,7 +15,7 @@ export type RecoveryScope = {
   registry: string;
   wallet: string;
 };
-export type SavedStealthAccount = AARecord & { executionChainId: number };
+export type SavedStealthAccount = AARecord & { executionChainId: number; nickname?: string };
 export type PendingWrite = {
   id: string;
   record: KeystoreLeafRecord;
@@ -25,6 +25,7 @@ export type RecoveryData = {
   version: 1;
   scope: RecoveryScope;
   identity?: KeystoreIdentity;
+  identityNickname?: string;
   pending: PendingWrite[];
   drafts: PendingWrite[];
   leaves: KeystoreLeafRecord[];
@@ -39,6 +40,8 @@ export type RecoveryData = {
 };
 const key = (scope: RecoveryScope) =>
   `eez:recovery:1:${scope.chainId}:${scope.registry.toLowerCase()}:${scope.wallet.toLowerCase()}`;
+const stealthAccountKey = (account: SavedStealthAccount) =>
+  `${account.executionChainId}:${account.factory.toLowerCase()}:${account.implementation.toLowerCase()}:${account.aaAddress.toLowerCase()}`;
 const setupWalletKey = (scope: RecoveryScope) => `eez:setup-wallet:${key(scope)}`;
 
 export function saveSetupWalletKey(scope: RecoveryScope, privateKey: Hex) {
@@ -120,6 +123,10 @@ export function parseRecovery(raw: string, scope: RecoveryScope): RecoveryData {
         ]).toString() !== data.identity.accountAddress)
     )
       throw new Error();
+    if (data.identityNickname !== undefined) {
+      if (typeof data.identityNickname !== "string") throw new Error();
+      data.identityNickname = data.identityNickname.trim();
+    }
     for (const a of data.accounts) {
       if (
         !scalar(a.blinding) ||
@@ -134,9 +141,11 @@ export function parseRecovery(raw: string, scope: RecoveryScope): RecoveryData {
         a.executionChainId <= 0 ||
         a.sourceChainId !== String(scope.chainId) ||
         !scalar(a.factoryNonce) ||
-        typeof a.id !== "string"
+        typeof a.id !== "string" ||
+        (a.nickname !== undefined && typeof a.nickname !== "string")
       )
         throw new Error();
+      if (a.nickname !== undefined) a.nickname = a.nickname.trim();
     }
     data.drafts ??= [];
     if (
@@ -230,18 +239,26 @@ export function saveStealthAccount(
   account: SavedStealthAccount,
 ) {
   const data = readRecovery(scope);
-  if (
-    !data.accounts.some(
-      (x) =>
-        x.executionChainId === account.executionChainId &&
-        x.factory.toLowerCase() === account.factory.toLowerCase() &&
-        x.implementation.toLowerCase() ===
-          account.implementation.toLowerCase() &&
-        x.aaAddress.toLowerCase() === account.aaAddress.toLowerCase(),
-    )
-  )
-    data.accounts.push(account);
+  const accountKey = stealthAccountKey(account);
+  if (!data.accounts.some(saved => stealthAccountKey(saved) === accountKey)) data.accounts.push(account);
   saveRecovery(data);
+}
+
+export function renameStealthAccount(scope: RecoveryScope, account: SavedStealthAccount, nickname: string) {
+  const data = readRecovery(scope);
+  const accountKey = stealthAccountKey(account);
+  const saved = data.accounts.find(item => stealthAccountKey(item) === accountKey);
+  if (!saved) throw new Error("This stealth account is no longer saved.");
+  saved.nickname = nickname.trim();
+  saveRecovery(data);
+}
+
+export function renameIdentity(scope: RecoveryScope, nickname: string): KeystoreIdentity {
+  const data = readRecovery(scope);
+  if (!data.identity) throw new Error("Select a saved identity first.");
+  data.identityNickname = nickname.trim();
+  saveRecovery(data);
+  return data.identity;
 }
 
 export function localIdentities(
@@ -299,12 +316,11 @@ export function importRecovery(data: RecoveryData) {
   const drafts = new Map(
     [...current.drafts, ...data.drafts].map((p) => [p.id, p]),
   );
-  const accounts = new Map(
-    [...current.accounts, ...data.accounts].map((a) => [
-      `${a.executionChainId}:${a.factory.toLowerCase()}:${a.implementation.toLowerCase()}:${a.aaAddress.toLowerCase()}`,
-      a,
-    ]),
-  );
+  const accounts = new Map(current.accounts.map(account => [stealthAccountKey(account), account]));
+  for (const account of data.accounts) {
+    const id = stealthAccountKey(account);
+    accounts.set(id, { ...account, nickname: accounts.get(id)?.nickname ?? account.nickname });
+  }
   const operations = new Map(
     [...current.operations, ...data.operations].map((o) => [
       `${o.pending.chainId}:${o.pending.entryPoint.toLowerCase()}:${o.pending.userOpHash.toLowerCase()}:${o.pending.signatureHash.toLowerCase()}`,
@@ -314,6 +330,7 @@ export function importRecovery(data: RecoveryData) {
   saveRecovery({
     ...data,
     identity: current.identity?.generatedWallet ? current.identity : data.identity ?? current.identity,
+    identityNickname: current.identityNickname ?? data.identityNickname,
     leaves: [...leaves.values()],
     pending: [...pending.values()].filter(
       (p) =>

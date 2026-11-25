@@ -112,7 +112,7 @@ export default function App() {
                   catch { setCopyError("Could not copy the address. Select it to copy manually."); }
                 }}>{copied ? <Check size={17} /> : <Copy size={17} />}</button>
               </div>
-              <div className="overview-wallet"><span>Identity wallet</span><code>{identity.ethAddress}</code></div>
+              <div className="overview-wallet">{recovery?.identityNickname && <strong>{recovery.identityNickname}</strong>}<code>{identity.ethAddress}</code></div>
               {copyError && <p role="alert">{copyError}</p>}
             </section>
             {registry.error && <div role="alert" className="notice">{errorText(registry.error)}</div>}

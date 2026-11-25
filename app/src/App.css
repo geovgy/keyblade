@@ -125,7 +125,7 @@ select {
 .account-avatar { display: grid; place-items: center; flex-shrink: 0; width: 36px; height: 36px; background: #dfdad1; border-radius: 10px; }
 .selected .account-avatar { color: #fff; background: #292d2b; }
 .account-list-text { display: grid; gap: 5px; min-width: 0; flex: 1; }
-.account-list-text strong { font-size: 13px; font-weight: 600; }
+.account-list-text strong { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .account-address-short { font-family: monospace; font-size: 11px; color: #716b61; }
 .account-chevron { opacity: .4; flex-shrink: 0; }
 .selected .account-chevron { opacity: 1; }
@@ -136,8 +136,12 @@ select {
 .builder-heading .eyebrow { font-size: 9px; letter-spacing: 1.5px; }
 .builder-heading h3 { font-size: 19px; margin: 5px 0 0; letter-spacing: -.5px; }
 .builder-account-address { display: flex; align-items: center; gap: 12px; padding: 11px 12px; background: #f6f8f3; border: 1px solid #dfdad1; border-radius: 8px; margin: 18px 0 25px; }
-.builder-account-address code { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 11px; color: #655334; }
+.builder-account-details { display: grid; flex: 1; min-width: 0; gap: 4px; overflow-wrap: anywhere; }
+.builder-account-details strong { font-size: 13px; }
+.builder-account-details code { font-size: 11px; color: #655334; }
 .copy-address { padding: 4px; background: transparent; border: 0; color: #716b61; flex-shrink: 0; }
+.icon-action { display: inline-grid; place-items: center; width: 32px; height: 32px; flex-shrink: 0; border-radius: 5px; color: #716b61; }
+.icon-action:hover:not(:disabled) { background: #ebe6dd; color: #292d2b; }
 .builder-form { display: grid; gap: 18px; }
 .builder-form label { font-weight: 500; font-size: 12px; }
 .builder-form input, .builder-form select, .builder-form textarea { font-size: 13px; border-color: #dfdad1; }
@@ -145,10 +149,17 @@ select {
 .field-label-note { margin-left: auto; font-size: 10px; color: #716b61; font-weight: 400; }
 .transaction-fields { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 14px; }
 .transaction-calls { display: grid; gap: 14px; }
-.transaction-call { display: grid; gap: 14px; min-width: 0; }
-.batch-call { padding: 14px; border: 1px solid #dfdad1; border-radius: 5px; }
-.transaction-call-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.transaction-call-heading h4 { margin: 0; font-size: 13px; font-weight: 600; }
+.transaction-call { min-width: 0; }
+.transaction-call:not([hidden]) { display: grid; gap: 14px; }
+.batch-call { min-width: 0; border: 1px solid #dfdad1; border-radius: 5px; }
+.batch-call .transaction-call { padding: 4px 14px 14px; }
+.transaction-call-heading { display: flex; align-items: center; gap: 8px; padding-right: 8px; }
+.transaction-call-heading h4 { flex: 1; margin: 0; font-size: 13px; font-weight: 600; }
+.transaction-call-toggle { display: flex; align-items: center; gap: 8px; width: 100%; padding: 12px; border-radius: 5px; text-align: left; }
+.transaction-call-toggle:hover { background: #f4f1eb; }
+.transaction-call-toggle svg { color: #716b61; }
+.transaction-call-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.transaction-call-remove:hover:not(:disabled) { color: #984b3e; }
 .builder-form .transaction-calls .field-help { margin: 0; }
 .amount-input { display: flex; position: relative; }
 .amount-input input { padding-right: 43px; }
@@ -212,7 +223,7 @@ select {
 .overview-address { display: flex; align-items: center; gap: 14px; padding: 15px 18px; background: #f6f8f3; border: 1px solid #dfdad1; border-radius: 10px; }
 .overview-address code { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; letter-spacing: .2px; }
 .overview-wallet { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 16px; color: #716b61; font-size: 11px; }
-.overview-wallet code { overflow-wrap: anywhere; }
+.overview-wallet strong, .overview-wallet code { overflow-wrap: anywhere; }
 .setup-notice { margin-bottom: 24px; }
 .notice a { text-decoration: underline; }
 .account-balance { color: #292d2b; font-size: 11px; font-weight: 600; overflow-wrap: anywhere; }
@@ -221,6 +232,10 @@ select {
 .selected-account-balance strong { font-family: "Public Sans", sans-serif; font-size: 26px; letter-spacing: -.7px; font-weight: 600; overflow-wrap: anywhere; }
 .selected-account-balance strong span { color: #716b61; font-size: 14px; letter-spacing: 0; }
 .builder-account-address { margin-bottom: 20px; }
+.nickname-editor { display: grid; gap: 10px; max-width: 420px; min-width: 0; }
+.nickname-editor p { margin: 0; }
+.nickname-editor .field-help { font-size: 11px; color: #716b61; }
+.transaction-builder .nickname-editor { margin-bottom: 20px; }
 .signers-panel { padding: 0; overflow: hidden; }
 .signers-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 28px; }
 .signers-heading h2 { margin: 6px 0; font-size: 25px; }
@@ -270,6 +285,7 @@ select {
 .stealth-account-options ul { max-height: 240px; overflow-y: auto; overscroll-behavior: contain; }
 .stealth-account-options li { display: grid; gap: 4px; padding: 9px 12px; font-size: 13px; cursor: pointer; }
 .stealth-account-options li:hover, .stealth-account-options li[aria-selected="true"] { background: #f4f1eb; }
+.stealth-account-options strong { overflow-wrap: anywhere; }
 .stealth-account-options code { font-size: 11px; color: #716b61; overflow-wrap: anywhere; }
 .stealth-account-options p { margin: 0; padding: 9px 12px; }
 .permission-time { display: grid; align-content: start; justify-items: start; gap: 8px; min-width: 0; }

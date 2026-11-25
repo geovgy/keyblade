@@ -15,8 +15,12 @@ export function StealthAccountPicker({ accounts, value, disabled, onChange }: {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const search = value ? "" : query.trim().toLowerCase();
-  const options = accounts.map((account, index) => ({ address: account.aaAddress, name: stealthAccountName(index) }));
-  const matches = options.filter(option => option.name.toLowerCase().includes(search) || option.address.toLowerCase().includes(search));
+  const options = accounts.map((account, index) => ({
+    address: account.aaAddress,
+    name: stealthAccountName(index, account.nickname),
+    defaultName: stealthAccountName(index),
+  }));
+  const matches = options.filter(option => [option.name, option.address, option.defaultName].some(value => value.toLowerCase().includes(search)));
   const selected = options.find(option => option.address.toLowerCase() === value.toLowerCase());
   const expanded = open && !disabled && options.length > 0;
   const activeId = expanded && matches[active] ? `${id}-option-${active}` : undefined;
@@ -37,8 +41,10 @@ export function StealthAccountPicker({ accounts, value, disabled, onChange }: {
   }
 
   function handleBlur() {
-    const exact = expanded && search && matches.find(option => option.name.toLowerCase() === search || option.address.toLowerCase() === search);
-    if (exact) select(exact.address);
+    const exact = expanded && search ? matches.filter(option =>
+      [option.name, option.address, option.defaultName].some(value => value.toLowerCase() === search),
+    ) : [];
+    if (exact.length === 1) select(exact[0].address);
     else close();
   }
 

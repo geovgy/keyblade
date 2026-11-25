@@ -1,16 +1,17 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useModal } from "connectkit";
-import { ArrowUpRight, Wallet } from "lucide-react";
+import { ArrowUpRight, Pencil, Wallet } from "lucide-react";
 import { useAccount, useSignMessage } from "wagmi";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { config } from "../lib/config";
 import { errorText } from "../lib/errors";
 import type { KeystoreIdentity } from "../lib/keystore";
-import { discardSetupWalletKey, importRecovery, localIdentities, parseRecovery, readRecovery, saveRecovery, saveSetupWalletKey } from "../lib/storage";
+import { discardSetupWalletKey, importRecovery, localIdentities, parseRecovery, readRecovery, renameIdentity, saveRecovery, saveSetupWalletKey } from "../lib/storage";
 import { recoveryMessage, verifyRecoveryIdentity } from "../lib/wallet";
 import { registryQueryKey } from "../hooks/useRegistry";
 import { Button } from "./button";
+import { NicknameEditor } from "./nickname-editor";
 
 export function IdentityPanel({ identity, onIdentityChange, disabled }: {
   identity?: KeystoreIdentity;
@@ -24,15 +25,18 @@ export function IdentityPanel({ identity, onIdentityChange, disabled }: {
   const [status, setStatus] = useState("");
   const [setupError, setSetupError] = useState("");
   const [settingUp, setSettingUp] = useState<"wallet" | "browser">();
+  const [renaming, setRenaming] = useState(false);
   const busy = disabled || !!settingUp;
   const identities = config.registry && config.rollupChainId ? localIdentities(config.rollupChainId, config.registry) : [];
   const scope = identity && config.registry && config.rollupChainId
     ? { wallet: identity.ethAddress, registry: config.registry, chainId: config.rollupChainId }
     : undefined;
+  const nickname = identities.find(data => data.scope.wallet.toLowerCase() === scope?.wallet.toLowerCase())?.identityNickname;
 
   async function setUpIdentity(source: "wallet" | "browser") {
     if (busy || !config.registry || !config.rollupChainId || (source === "wallet" && !address)) return;
     setSettingUp(source);
+    setRenaming(false);
     setSetupError("");
     setStatus("");
     try {
@@ -100,14 +104,23 @@ export function IdentityPanel({ identity, onIdentityChange, disabled }: {
       <div className="identity-controls">
         <label>Local identity<select value={identity?.ethAddress.toLowerCase() ?? ""} disabled={busy} onChange={event => {
           onIdentityChange(identities.find(data => data.scope.wallet.toLowerCase() === event.target.value)?.identity);
+          setRenaming(false);
           setStatus("");
           setSetupError("");
         }}>
           <option value="">Select identity</option>
-          {identities.map(data => <option key={data.scope.wallet.toLowerCase()} value={data.scope.wallet.toLowerCase()}>{data.scope.wallet}</option>)}
+          {identities.map(data => <option key={data.scope.wallet.toLowerCase()} value={data.scope.wallet.toLowerCase()}>{data.identityNickname ? `${data.identityNickname} · ${data.scope.wallet}` : data.scope.wallet}</option>)}
         </select></label>
-        {identity && <Button disabled={busy || !address || !config.registry || !config.rollupChainId} onClick={() => void setUpIdentity("wallet")}>{settingUp === "wallet" ? "Recovering…" : "Recover identity"}</Button>}
+        {identity && <div className="row">
+          <button type="button" className="icon-action" aria-label="Rename identity" title="Rename identity"
+            disabled={busy || renaming || !scope} onClick={() => { setStatus(""); setRenaming(true); }}>
+            <Pencil size={16} aria-hidden="true" />
+          </button>
+          <Button disabled={busy || !address || !config.registry || !config.rollupChainId} onClick={() => void setUpIdentity("wallet")}>{settingUp === "wallet" ? "Recovering…" : "Recover identity"}</Button>
+        </div>}
       </div>
+      {scope && renaming && <NicknameEditor key={scope.wallet} label="Identity nickname" nickname={nickname} disabled={busy}
+        onCancel={() => setRenaming(false)} onSave={value => { onIdentityChange(renameIdentity(scope, value)); setRenaming(false); }} />}
       <div className="row recovery-actions">
         <Button variant="outline" disabled={!scope} onClick={exportData}>Export recovery</Button>
         <label>Import recovery<input type="file" accept="application/json" disabled={busy || !config.registry || !config.rollupChainId} onChange={async event => {
@@ -119,6 +132,7 @@ export function IdentityPanel({ identity, onIdentityChange, disabled }: {
             if (imported.scope?.chainId !== config.rollupChainId || imported.scope?.registry?.toLowerCase() !== config.registry.toLowerCase()) throw new Error("Recovery deployment mismatch");
             const data = parseRecovery(raw, imported.scope);
             importRecovery(data);
+            setRenaming(false);
             onIdentityChange(readRecovery(data.scope).identity);
             await queryClient.invalidateQueries({ queryKey: registryQueryKey(data.scope) });
             setStatus("Recovery imported.");

@@ -38,6 +38,7 @@ import {
 } from "../lib/keystore";
 import {
   readRecovery,
+  renameStealthAccount,
   saveRecovery,
   saveStealthAccount,
   type RecoveryScope,
@@ -387,6 +388,10 @@ export function useAccounts(
   return {
     preload,
     create,
+    rename: (account: SavedStealthAccount, nickname: string) => {
+      renameStealthAccount(scope, account, nickname);
+      setRevision(current => current + 1);
+    },
     execute,
     retry,
     refresh,
