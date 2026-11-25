@@ -2,11 +2,13 @@ import {
   encodeAbiParameters,
   encodeFunctionData,
   getAddress,
+  rpcSchema,
   toHex,
   type Address,
   type Hex,
 } from "viem";
 import {
+  formatUserOperationRequest,
   getUserOperationHash,
   getUserOperationTypedData,
   type UserOperation,
@@ -199,6 +201,8 @@ export type AAServiceConfig = {
   implementation: Address;
   verifier: Address;
   verificationGasFloor?: bigint;
+  transferVerificationGasLimit?: bigint;
+  composerFeeQuotes?: boolean;
 };
 export function createAAClients(config: AAServiceConfig) {
   return {
@@ -209,6 +213,11 @@ export function createAAClients(config: AAServiceConfig) {
     bundler: createBundlerClient({
       chain: config.chain,
       transport: http(config.bundlerUrl),
+      rpcSchema: rpcSchema<[{
+        Method: "eez_getUserOperationFeeQuote";
+        Parameters: [ReturnType<typeof formatUserOperationRequest>, Address];
+        ReturnType: { maxFeePerGas: Hex; maxPriorityFeePerGas: Hex };
+      }]>(),
     }),
     pimlico: createPimlicoClient({
       chain: config.chain,
@@ -291,6 +300,10 @@ export function createAAService(
   const verificationGasFloor = config.verificationGasFloor ?? 3_000_000n;
   if (verificationGasFloor <= 0n || verificationGasFloor >= 1n << 128n)
     throw new Error("Invalid verification gas floor");
+  const transferVerificationGasLimit = config.transferVerificationGasLimit;
+  if (transferVerificationGasLimit !== undefined &&
+      (transferVerificationGasLimit < verificationGasFloor || transferVerificationGasLimit >= 1n << 128n))
+    throw new Error("Invalid ETH transfer verification gas limit");
   async function createRecord(keystoreAccount: string, factoryNonce = 0n) {
     if ((await clients.public.getChainId()) !== config.chain.id)
       throw new Error("Execution chain mismatch");
@@ -517,10 +530,14 @@ export function createAAService(
         ? { factory: config.factory, factoryData: factoryData(r) }
         : {}),
     };
-    return authorizeOperation({
-      operation,
+    const proofInputs = {
       chainId: config.chain.id,
       entryPoint: config.entryPoint,
+      authorize: prove,
+    };
+    const prepared = await authorizeOperation({
+      ...proofInputs,
+      operation,
       finalize: async (op) => {
         let sponsorshipIsFinal = false;
         if (request.sponsor) {
@@ -533,10 +550,19 @@ export function createAAService(
           op = { ...op, ...paymasterFields(stubData) };
           sponsorshipIsFinal = stubData.isFinal === true;
         }
+        // Empty-data ETH transfers to ordinary addresses do not need a multi-million
+        // gas execution probe. EntryPoint prefunds against the probe's starting limits.
+        const transferCandidate = transferVerificationGasLimit !== undefined &&
+          !op.paymaster && request.value > 0n && request.data === "0x" &&
+          BigInt(request.target) > 0xffffn;
+        const recipientCode = transferCandidate
+          ? await clients.public.getCode({ address: request.target })
+          : undefined;
+        const plainTransfer = transferCandidate && (!recipientCode || recipientCode === "0x");
         const estimateInput = {
           ...op,
-          callGasLimit: undefined,
-          verificationGasLimit: undefined,
+          callGasLimit: plainTransfer ? 75_000n : undefined,
+          verificationGasLimit: plainTransfer ? transferVerificationGasLimit : undefined,
           preVerificationGas: undefined,
         };
         const gas = await clients.bundler.estimateUserOperationGas({
@@ -604,7 +630,34 @@ export function createAAService(
         }
         return op;
       },
-      authorize: prove,
+    });
+    if (!config.composerFeeQuotes || request.sponsor) return prepared;
+    // The exact handleOps quote needs a valid proof to exercise the RollupX call.
+    const quote = await clients.bundler.request({
+      method: "eez_getUserOperationFeeQuote",
+      params: [formatUserOperationRequest(prepared.operation), config.entryPoint],
+    });
+    const quotedCap = BigInt(quote.maxFeePerGas);
+    const quotedTip = BigInt(quote.maxPriorityFeePerGas);
+    if (quotedTip < 0n || quotedCap <= 0n || quotedTip > quotedCap || quotedCap >= 1n << 120n)
+      throw new Error("Bundler returned invalid composer fee caps");
+    const op = prepared.operation;
+    const maxFeePerGas = quotedCap > op.maxFeePerGas ? quotedCap : op.maxFeePerGas;
+    const maxPriorityFeePerGas = quotedTip > op.maxPriorityFeePerGas ? quotedTip : op.maxPriorityFeePerGas;
+    if (maxFeePerGas === op.maxFeePerGas && maxPriorityFeePerGas === op.maxPriorityFeePerGas)
+      return prepared;
+    // Fee bytes can increase calldata cost and change the signed hash. Reserve
+    // for the 32-byte fee word and the 32-byte overhead word this changes.
+    return authorizeOperation({
+      ...proofInputs,
+      operation: {
+        ...op,
+        signature: stub,
+        maxFeePerGas,
+        maxPriorityFeePerGas,
+        preVerificationGas: op.preVerificationGas + 64n * 40n,
+      },
+      finalize: async (operation) => operation,
     });
   }
   function checkedOperation(prepared: Awaited<ReturnType<typeof prepare>>) {

@@ -106,6 +106,8 @@ export function useAccounts(
             implementation: config.implementation,
             verifier: config.verifier,
             verificationGasFloor: config.verificationGasFloor,
+            transferVerificationGasLimit: config.transferVerificationGasLimit,
+            composerFeeQuotes: config.composerFeeQuotes,
           })
         : undefined,
     [scope.chainId],

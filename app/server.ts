@@ -61,6 +61,7 @@ const bundlerMethods = new Set([
   "eth_supportedEntryPoints",
   "eth_sendUserOperation",
   "eth_estimateUserOperationGas",
+  "eez_getUserOperationFeeQuote",
   "eth_getUserOperationByHash",
   "eth_getUserOperationReceipt",
 ]);
@@ -98,17 +99,17 @@ async function upstream(
   if (!response.ok) throw new Error("Upstream failed");
   return response.json();
 }
-async function localRpc(method: string, params: unknown[] = []) {
+async function executionRpc(method: string, params: unknown[] = []) {
   const reply = await upstream(env.EXECUTION_RPC_URL, {
     jsonrpc: "2.0",
     id: 1,
     method,
     params,
   });
-  if (reply.error) throw new Error("Local RPC failed");
+  if (reply.error) throw new Error("Execution RPC failed");
   return reply.result;
 }
-if (local && (await localRpc("eth_chainId")) !== "0x7a69")
+if (local && (await executionRpc("eth_chainId")) !== "0x7a69")
   throw new Error("Local demo requires chain 31337");
 
 export const server = Bun.serve({
@@ -184,10 +185,10 @@ export const server = Bun.serve({
             return new Response("Invalid address", { status: 400 });
           // Top up only; do not overwrite an account's existing larger balance.
           const balance = BigInt(
-            await localRpc("eth_getBalance", [body.address, "latest"]),
+            await executionRpc("eth_getBalance", [body.address, "latest"]),
           );
           if (balance < 10n ** 19n)
-            await localRpc("anvil_setBalance", [
+            await executionRpc("anvil_setBalance", [
               body.address,
               "0x8ac7230489e80000",
             ]);
@@ -224,15 +225,19 @@ export const server = Bun.serve({
             if (!route[1].has(call.method))
               return rpcError(call.id, -32601, "Method not available");
             try {
-              if (local && path === "/rpc/fees") {
+              if (path === "/rpc/fees" && (local || !env.PIMLICO_URL)) {
                 if (call.method !== "pimlico_getUserOperationGasPrice")
                   return rpcError(
                     call.id,
                     -32601,
-                    "Local sponsorship is unavailable; fund the account instead",
+                    "Gas sponsorship is unavailable. Fund the account to pay gas.",
                   );
-                const gasPrice = BigInt(await localRpc("eth_gasPrice"));
-                const tip = BigInt(await localRpc("eth_maxPriorityFeePerGas"));
+                const [price, priorityFee] = await Promise.all([
+                  executionRpc("eth_gasPrice"),
+                  executionRpc("eth_maxPriorityFeePerGas"),
+                ]);
+                const gasPrice = BigInt(price);
+                const tip = BigInt(priorityFee);
                 const fees = {
                   maxFeePerGas: `0x${(2n * gasPrice + tip).toString(16)}`,
                   maxPriorityFeePerGas: `0x${tip.toString(16)}`,

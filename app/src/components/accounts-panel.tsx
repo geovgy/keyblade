@@ -172,8 +172,8 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                   <div className="transaction-options-content">
                     <label>Encoded permission<Input value={permission} disabled={busy} onChange={e => setPermission(e.target.value)} /></label>
                     <p className="field-help">Unrestricted owner: 0x. Other signers must provide their registered permission.</p>
-                    {!config.localDemo && <label className="sponsor-option"><input type="checkbox" checked={sponsor} disabled={busy} onChange={e => setSponsor(e.target.checked)} />Request gas sponsorship</label>}
-                    <p className="field-help">{config.localDemo ? "Fund this account address using the local faucet before sending." : "Fund this account for gas unless sponsorship is available."}</p>
+                    {config.sponsorshipEnabled && <label className="sponsor-option"><input type="checkbox" checked={sponsor} disabled={busy} onChange={e => setSponsor(e.target.checked)} />Request gas sponsorship</label>}
+                    <p className="field-help">{config.localDemo ? "Fund this account address using the local faucet before sending." : config.sponsorshipEnabled ? "Fund this account for gas unless sponsorship is available." : "Fund this account for gas before sending."}</p>
                   </div>
                 </details>
                 <div className="builder-submit">

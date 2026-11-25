@@ -10,7 +10,7 @@ import {
   getUserOperationHash,
 } from "viem/account-abstraction";
 import type { Config } from "./config.ts";
-import { invalidParams, RpcError } from "./errors.ts";
+import { ComposerFeeRejection, invalidParams, RpcError } from "./errors.ts";
 import {
   handleOpsData,
   type Gateway,
@@ -84,15 +84,18 @@ export class Bundler {
     ) {
       throw invalidParams("EntryPoint v0.8 fee fields must fit uint120");
     }
-    if (
-      op.callGasLimit > this.config.maxCallGas ||
-      op.verificationGasLimit > this.config.maxVerificationGas ||
-      (op.paymasterVerificationGasLimit ?? 0n) >
-        this.config.maxVerificationGas ||
-      (op.paymasterPostOpGasLimit ?? 0n) > this.config.maxVerificationGas ||
-      op.preVerificationGas > this.config.maxBundleGas
-    )
-      throw invalidParams("UserOperation exceeds configured gas limits");
+    const limits = [
+      ["callGasLimit", this.config.maxCallGas],
+      ["verificationGasLimit", this.config.maxVerificationGas],
+      ["paymasterVerificationGasLimit", this.config.maxVerificationGas],
+      ["paymasterPostOpGasLimit", this.config.maxVerificationGas],
+      ["preVerificationGas", this.config.maxBundleGas],
+    ] as const;
+    for (const [field, limit] of limits) {
+      const value = op[field] ?? 0n;
+      if (value > limit)
+        throw invalidParams(`UserOperation ${field} ${value} exceeds configured limit ${limit}`);
+    }
     const declared =
       op.callGasLimit +
       op.verificationGasLimit +
@@ -123,6 +126,22 @@ export class Bundler {
         this.arity(params, 2);
         this.entryPoint(params[1]);
         return this.send(parseUserOperation(params[0]));
+      }
+      case "eez_getUserOperationFeeQuote": {
+        if (!this.config.composerFeeQuotes)
+          throw new RpcError(-32601, "Composer fee quotes are disabled");
+        this.arity(params, 2);
+        this.entryPoint(params[1]);
+        const op = parseUserOperation(params[0]);
+        this.checkSubmission(op);
+        const [market, quote] = await Promise.all([
+          this.gateway.getFees(),
+          this.gateway.quoteBundle(op),
+        ]);
+        return {
+          maxFeePerGas: toHex(max(market.maxFeePerGas, quote.maxFeePerGas)),
+          maxPriorityFeePerGas: toHex(max(market.maxPriorityFeePerGas, quote.maxPriorityFeePerGas)),
+        };
       }
       case "eth_estimateUserOperationGas": {
         this.arity(params, 2, 3);
@@ -173,7 +192,7 @@ export class Bundler {
       );
   }
 
-  async send(op: UserOperation): Promise<Hash> {
+  private checkSubmission(op: UserOperation) {
     this.checkLimits(op);
     if (
       op.verificationGasLimit === 0n ||
@@ -189,6 +208,10 @@ export class Bundler {
         "preVerificationGas does not cover this operation's calldata and fixed overhead",
       );
     }
+  }
+
+  async send(op: UserOperation): Promise<Hash> {
+    this.checkSubmission(op);
     const userOpHash = getUserOperationHash({
       chainId: this.config.chainId,
       entryPointAddress: this.config.entryPoint,
@@ -198,6 +221,7 @@ export class Bundler {
     return this.exclusive(async () => {
       await this.refreshPending();
       let record = this.store.get(userOpHash);
+      if (record?.status === "rejected") throw new ComposerFeeRejection();
       if (
         record &&
         record.status !== "failed" &&
@@ -222,15 +246,15 @@ export class Bundler {
       }
       if (record && record.status !== "failed") {
         // Retry exactly the same signed transaction, including after an ambiguous HTTP timeout.
-        await this.submit(record);
+        if (!(await this.submit(record))) throw new ComposerFeeRejection();
         return userOpHash;
       }
-      const pending = [...this.store.records.values()].filter(isPending);
       // Repair an earlier unacknowledged submission before allocating its successor's EOA nonce.
-      for (const previous of pending.sort(
+      for (const previous of [...this.store.records.values()].filter(isPending).sort(
         (a, b) => a.transactionNonce - b.transactionNonce,
       ))
         await this.submit(previous);
+      const pending = [...this.store.records.values()].filter(isPending);
       if (pending.length >= this.config.maxPending)
         throw new RpcError(-32000, "Bundler pending-operation limit reached");
       if (
@@ -292,7 +316,7 @@ export class Bundler {
       };
       this.store.set(record);
       await this.save();
-      await this.submit(record);
+      if (!(await this.submit(record))) throw new ComposerFeeRejection();
       return userOpHash;
     });
   }
@@ -305,6 +329,13 @@ export class Bundler {
       if (hash.toLowerCase() !== record.transactionHash.toLowerCase())
         throw new Error("Composer returned a different transaction hash");
     } catch (error) {
+      // This specific admission response arrives before the composer holds the
+      // transaction. Keep the record and release the nonce for a fresh proof.
+      if (error instanceof ComposerFeeRejection) {
+        record.status = "rejected";
+        await this.save();
+        return false;
+      }
       if (!alreadyKnown(error)) {
         throw new RpcError(
           -32000,
@@ -318,6 +349,7 @@ export class Bundler {
     }
     record.status = "submitted";
     await this.save();
+    return true;
   }
 
   private async refreshPending() {
@@ -457,7 +489,7 @@ export class Bundler {
 
   async byHash(hash: Hash) {
     const record = this.store.get(hash);
-    if (!record) return null;
+    if (!record || record.status === "rejected") return null;
     const receipt = await this.gateway.getReceipt(record.transactionHash);
     const event =
       receipt && findOperationEvent(receipt, hash, this.config.entryPoint);
@@ -537,6 +569,8 @@ export function preVerificationGas(
 
 const isPending = (r: OperationRecord) =>
   r.status === "prepared" || r.status === "submitted";
+
+const max = (a: bigint, b: bigint) => a > b ? a : b;
 
 function alreadyKnown(error: unknown): boolean {
   const visited = new Set<object>();

@@ -9,7 +9,7 @@ export interface OperationRecord {
   transactionHash: Hash;
   transactionNonce: number;
   rawTransaction: Hex;
-  status: "prepared" | "submitted" | "included" | "failed";
+  status: "prepared" | "submitted" | "included" | "failed" | "rejected";
   createdAt: string;
   inclusionBlockNumber?: Hex;
   inclusionBlockHash?: Hash;
@@ -44,7 +44,7 @@ export class OperationStore {
           typeof record.rawTransaction !== "string" ||
           !Number.isSafeInteger(record.transactionNonce) ||
           record.transactionNonce < 0 ||
-          !["prepared", "submitted", "included", "failed"].includes(
+          !["prepared", "submitted", "included", "failed", "rejected"].includes(
             record.status,
           )
         ) {

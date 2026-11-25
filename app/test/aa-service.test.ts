@@ -354,6 +354,10 @@ function fixture(configOverrides: Partial<AAServiceConfig> = {}) {
               ),
             );
           }
+          case "eez_getUserOperationFeeQuote": {
+            expect(params[1]).toBe(ENTRY_POINT);
+            return result({ maxFeePerGas: "0xc8", maxPriorityFeePerGas: "0x32" });
+          }
           case "eth_sendUserOperation": {
             expect(params[1]).toBe(ENTRY_POINT);
             const operation = params[0] as RpcOperation;
@@ -1044,6 +1048,53 @@ test.each([0n, -1n, 1n << 128n])(
     );
   },
 );
+
+test("plain ETH transfers use smaller starting gas limits at the quoted fee", async () => {
+  const f = fixture({
+    verificationGasFloor: 500_000n,
+    transferVerificationGasLimit: 1_000_000n,
+  });
+  const r = await record(f);
+  const { input } = request(f, r, {
+    target: `0x${"44".repeat(20)}`,
+    value: 1_000n,
+    data: "0x",
+  });
+  const prepared = await f.service.prepare(input);
+  expect(rpcCalls(f, "eth_estimateUserOperationGas")[0].params[0]).toMatchObject({
+    callGasLimit: toHex(75_000n),
+    verificationGasLimit: toHex(1_000_000n),
+    maxFeePerGas: toHex(f.state.maxFeePerGas),
+  });
+  expect(prepared.operation.callGasLimit).toBe(40_000n);
+  expect(prepared.operation.verificationGasLimit).toBe(800_000n);
+
+  await f.service.prepare({ ...input, data: "0x12345678" });
+  const contractEstimate = rpcCalls(f, "eth_estimateUserOperationGas")[1].params[0] as RpcOperation;
+  expect(contractEstimate.callGasLimit).toBeUndefined();
+  expect(contractEstimate.verificationGasLimit).toBeUndefined();
+});
+
+test("composer fees are quoted on the proved operation and signed with the same transfer and execution gas", async () => {
+  const f = fixture({ composerFeeQuotes: true });
+  const r = await record(f);
+  const { input, signed } = request(f, r);
+  const prepared = await f.service.prepare(input);
+  expect(signed).toHaveLength(2);
+  const quoted = rpcCalls(f, "eez_getUserOperationFeeQuote")[0].params[0] as RpcOperation;
+  const [authorization] = decodeAbiParameters(honkSignatureParameters, quoted.signature as Hex);
+  expect(authorization.proof.slice(0, 66)).toBe(signed[0].userOpHash);
+  expect(prepared.operation).toMatchObject({
+    maxFeePerGas: 200n,
+    maxPriorityFeePerGas: 50n,
+    callData: signed[0].operation.callData,
+    callGasLimit: signed[0].operation.callGasLimit,
+    verificationGasLimit: signed[0].operation.verificationGasLimit,
+  });
+  expect(prepared.userOpHash).toBe(signed[1].userOpHash);
+  expect(prepared.userOpHash).not.toBe(signed[0].userOpHash);
+  expect(f.sent).toHaveLength(0);
+});
 
 test.each(["legacyPaymaster", "invalidPaymasterGas"] as const)(
   "invalid %s sponsorship is rejected before proving",

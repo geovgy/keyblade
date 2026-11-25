@@ -112,6 +112,36 @@ test("local fee quotes are available without sponsorship and malformed faucet re
   expect((await post("/api/faucet", { address: "invalid" })).status).toBe(400);
 });
 
+test("nonlocal fee quotes use the execution RPC when no paymaster provider is configured", async () => {
+  const previous = process.env;
+  let unsponsored: typeof server | undefined;
+  try {
+    process.env = {
+      ...saved,
+      APP_PORT: "0",
+      APP_DIST: root,
+      LOCAL_DEMO: "false",
+      EXECUTION_RPC_URL: backend.url.toString(),
+      PIMLICO_URL: "",
+    };
+    unsponsored = (await import("../server.ts?unsponsored")).server;
+    const response = await fetch(new URL("/rpc/fees", unsponsored.url), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify([
+        { jsonrpc: "2.0", id: 1, method: "pimlico_getUserOperationGasPrice", params: [] },
+        { jsonrpc: "2.0", id: 2, method: "pm_getPaymasterData", params: [] },
+      ]),
+    });
+    const [quote, sponsorship] = await response.json();
+    expect(quote.result.fast).toEqual({ maxFeePerGas: "0x3", maxPriorityFeePerGas: "0x1" });
+    expect(sponsorship.error.code).toBe(-32601);
+  } finally {
+    process.env = previous;
+    await unsponsored?.stop(true);
+  }
+});
+
 const registryData = encodeFunctionData({
   abi: registryAbi,
   functionName: "setAccount",

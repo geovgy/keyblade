@@ -1,0 +1,54 @@
+{
+  "confirmedAt": "2026-11-25T00:57:25.815Z",
+  "chainIds": {
+    "ethereum": 1,
+    "rollupx": 696991
+  },
+  "ethereum": {
+    "registryProxy": "0x90936c7960e7C07ea8052E7D1F51a5D39E7fed38",
+    "authorizationProxy": "0x935d825C2cCEafF64d6F5Edab9A4ee5596C8F146",
+    "implementation": "0xA1f5d6baDF38d97d1132C822eD2E362630A0098b",
+    "factory": "0x3eb7C8eD5F678fdd70C8C55ddD296a7D63eeEF68",
+    "bundlerSimulation": "0xD8941bB19B57D8f66d1c97762f84D5863A897Bc2",
+    "entryPoint": "0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108",
+    "transactions": [
+      "0x7c86372b57c75ef73919a57340ba8dafc6d85b9fc2ad1cdb690d42320d7bee3b",
+      "0x93702934bebf869f360e646b4e51959a42593e643aa0173587f427184911ebb2",
+      "0xa4c9b2020059b677832b0d3fa894bef443503eddb30ea5e4043e1faa48118e38",
+      "0x52fbc70e0957f6bc80bb2a29893a313db5b79cf2daeb3bab8693a77d561580c6",
+      "0x1150c678a1f1dcc7f83fec9786600e2ea5e60755773ce088ff00c7a9840d3710",
+      "0x3de34757c1c8e1df596818c8b7d25f61239f35f082a257f9c6ed12ea981e3ecf",
+      "0x27aa212a3e379eb27f96074208b3302d7e5f7b80a8dc6f977e1ece41796234c6",
+      "0x3f473b891f74c668e309c9abddabbb133d43ae4858d6032a5d4e6294a5906cdb",
+      "0xc50369a5d92c2c862a031c4fcd4112d3ebd54a5e818217eaca8920008c564d0e",
+      "0xddcda29fa785e79473cec4a01b5575698fc832f94fbd1a9bba4161cd42bd8688"
+    ]
+  },
+  "rollupx": {
+    "registry": "0x3feffB5DaAEF05B50ad21f15279Dc5883b0Ca31F",
+    "authorization": "0xcEE527051bCD40a2b9b701e2ac60B724F07CA66C",
+    "deploymentStartBlock": "1178520",
+    "registryL1Transaction": "0x4d1f2656077f400a413b3cd09e0035c962f9fe78dfa05451ef3ae86da668ccf2",
+    "registryL2Transaction": "0x67ca034ea835102b3eb8a5cdee23f2f2ebf9010b14cc25926b05d7aaee592d63",
+    "checkpointAt": "2026-11-25T00:56:25.416Z",
+    "transactions": [
+      "0xdc58fa6ac6832ec1502da38cc2f988e714734343ef8363ac508cfba589a9d836",
+      "0xcc73dd5771353367acb1e377d5655cc52c29f11ae7c96143180b69f835210849",
+      "0x84ff863130408c034048b9f933017db0c8e4f4c2d391f7315596201978b0f95e",
+      "0x27a74cdca08215f2cb577e5a9e241a7f2b1e91ec30be5a80e79a31163d07c20a",
+      "0x98dae42b1fcb540ac5d09719bc53a7198fb1a12f4e89cce55cba30782addb4a6",
+      "0xfea223fe06876d93578168e222f350654e366fb376a579ff6b007c70edd8a203",
+      "0xbae6d321a225df2edf133d7d5428713792e297b04fbd8ce81ea3d9c0cb51ef57",
+      "0xe7d88bca65b163cf5e3b032249d2ab010a4578625056e462a3af00725cf473e1",
+      "0x64e336a387ccb4cceb1c0e82bf6bf9c59a9d5195212d22d6b370661065161263",
+      "0x4d1f2656077f400a413b3cd09e0035c962f9fe78dfa05451ef3ae86da668ccf2",
+      "0xc2ee14ee1df60014f5288701beb966187ee3197d7ca3fe03286db0cae03e0ad8"
+    ]
+  },
+  "fees": {
+    "rollupxDeploymentEth": "0.000804721126031906",
+    "ethereumDeploymentEth": "0.00150841632755099",
+    "deploymentTotalEth": "0.002313137453582896"
+  },
+  "remainingEth": "0.009686862546417104"
+}

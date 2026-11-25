@@ -33,6 +33,7 @@ function positiveBigint(key: string): bigint | undefined {
 const localDemo = env.VITE_LOCAL_DEMO === "true";
 export const config = {
   localDemo,
+  sponsorshipEnabled: !localDemo && env.VITE_GAS_SPONSORSHIP_ENABLED !== "false",
   rollupChainId: chainId("VITE_ROLLUPX_CHAIN_ID"),
   executionChainId: chainId("VITE_EXECUTION_CHAIN_ID"),
   rollupRpc: endpoint("VITE_ROLLUPX_RPC_URL", true),
@@ -46,6 +47,8 @@ export const config = {
   entryPoint: address("VITE_ENTRYPOINT_ADDRESS"),
   verifier: address("VITE_AUTHORIZATION_PROXY_ADDRESS"),
   verificationGasFloor: positiveBigint("VITE_VERIFICATION_GAS_FLOOR"),
+  transferVerificationGasLimit: positiveBigint("VITE_TRANSFER_VERIFICATION_GAS_LIMIT"),
+  composerFeeQuotes: env.VITE_EEZ_COMPOSER_FEE_QUOTES === "true",
   bundlerUrl: endpoint("VITE_BUNDLER_URL", true),
   pimlicoUrl: endpoint("VITE_PIMLICO_URL", true),
   walletConnectProjectId: env.VITE_WALLETCONNECT_PROJECT_ID as
@@ -58,7 +61,7 @@ export const config = {
 export const missingConfig = Object.entries(config)
   .filter(
     ([key, value]) =>
-      !["walletConnectProjectId", "verificationGasFloor"].includes(key) &&
+      !["walletConnectProjectId", "verificationGasFloor", "transferVerificationGasLimit"].includes(key) &&
       value === undefined,
   )
   .map(([key]) => key);
@@ -81,3 +84,10 @@ if (
   config.verificationGasFloor === undefined
 )
   missingConfig.push("valid positive VITE_VERIFICATION_GAS_FLOOR below 2^128");
+
+if (
+  env.VITE_TRANSFER_VERIFICATION_GAS_LIMIT?.trim() &&
+  (config.transferVerificationGasLimit === undefined ||
+    config.transferVerificationGasLimit < (config.verificationGasFloor ?? 3_000_000n))
+)
+  missingConfig.push("VITE_TRANSFER_VERIFICATION_GAS_LIMIT at least as high as the verification gas floor");

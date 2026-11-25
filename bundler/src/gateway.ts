@@ -1,4 +1,6 @@
 import {
+  BaseError,
+  RpcRequestError,
   createPublicClient,
   decodeErrorResult,
   defineChain,
@@ -6,15 +8,17 @@ import {
   http,
   keccak256,
   parseAbi,
+  stringToHex,
   toHex,
   type Address,
   type Hash,
   type Hex,
 } from "viem";
+import { feeQuoteTransaction, requestFeeQuote } from "eez-rollupx-sdk/sdk/l2-fees.mjs";
 import { privateKeyToAccount } from "viem/accounts";
 import { entryPoint08Abi } from "viem/account-abstraction";
 import type { Config } from "./config.ts";
-import { RpcError } from "./errors.ts";
+import { ComposerFeeRejection, RpcError } from "./errors.ts";
 import { toPackedUserOperation, type UserOperation } from "./user-operation.ts";
 
 const packedTuple =
@@ -61,6 +65,7 @@ export interface Gateway {
   estimateBundle(op: UserOperation, fees?: Fees): Promise<bigint>;
   estimateProbe(op: UserOperation, phase: 0 | 1): Promise<bigint>;
   getFees(): Promise<Fees>;
+  quoteBundle(op: UserOperation): Promise<Fees>;
   getPendingNonce(): Promise<number>;
   getBlockNumber(): Promise<bigint>;
   signBundle(
@@ -251,6 +256,46 @@ export class ViemGateway implements Gateway {
     return this.source.estimateFeesPerGas();
   }
 
+  async quoteBundle(op: UserOperation): Promise<Fees> {
+    const chainId = toHex(this.config.chainId);
+    const transaction = {
+      type: "0x2",
+      chainId,
+      from: this.address,
+      to: this.config.entryPoint,
+      value: "0x0",
+      data: handleOpsData(op, this.address),
+    };
+    try {
+      const [quote, balance] = await Promise.all([
+        requestFeeQuote({
+          rpc: (method: string, params: unknown[]) =>
+            this.composer.request({ method, params } as never),
+          transaction,
+          transactionTypes: ["0x2"],
+        }),
+        this.source.getBalance({ address: this.address, blockTag: "pending" }),
+      ]);
+      const quoted = feeQuoteTransaction({
+        quote,
+        transaction,
+        type: "0x2",
+        chainId,
+        keccak256: (value: string) => keccak256(stringToHex(value)),
+        maxTotalFee: balance,
+      });
+      if (BigInt(quoted.gas) > this.config.maxBundleGas)
+        throw new RpcError(-32500, "Composed transaction exceeds MAX_BUNDLE_GAS");
+      return {
+        maxFeePerGas: BigInt(quoted.maxFeePerGas),
+        maxPriorityFeePerGas: BigInt(quoted.maxPriorityFeePerGas),
+      };
+    } catch (error) {
+      if (error instanceof RpcError) throw error;
+      throw new RpcError(-32000, "EEZ composer could not quote this UserOperation; retry the fee quote");
+    }
+  }
+
   getPendingNonce() {
     return this.source.getTransactionCount({
       address: this.address,
@@ -291,7 +336,20 @@ export class ViemGateway implements Gateway {
 
   async submit(raw: Hex) {
     // No public-RPC fallback: same-block EEZ composition belongs to this ingress.
-    return this.composer.sendRawTransaction({ serializedTransaction: raw });
+    try {
+      return await this.composer.sendRawTransaction({ serializedTransaction: raw });
+    } catch (error) {
+      const response = error instanceof BaseError
+        ? error.walk((cause) => cause instanceof RpcRequestError)
+        : undefined;
+      if (
+        response instanceof RpcRequestError &&
+        response.code === -32003 &&
+        (response.data as { code?: string } | undefined)?.code === "l1_tip_underfunded"
+      )
+        throw new ComposerFeeRejection();
+      throw error;
+    }
   }
 
   async getReceipt(hash: Hash): Promise<RpcReceipt | null> {

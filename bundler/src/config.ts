@@ -5,6 +5,7 @@ export interface Config {
   privateKey: Hex;
   rpcUrl: string;
   composerUrl: string;
+  composerFeeQuotes: boolean;
   entryPoint: Address;
   simulationAddress: Address;
   chainId: number;
@@ -64,6 +65,7 @@ export function loadConfig(
     privateKey,
     rpcUrl: url("L1_RPC_URL"),
     composerUrl: url("EEZ_COMPOSER_RPC_URL"),
+    composerFeeQuotes: env.EEZ_COMPOSER_FEE_QUOTES === "true",
     entryPoint: address("ENTRY_POINT", entryPoint08Address),
     simulationAddress: address("SIMULATION_ADDRESS"),
     chainId: integer("CHAIN_ID", 1),

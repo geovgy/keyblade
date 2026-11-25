@@ -19,7 +19,7 @@ import {
 } from "viem/account-abstraction";
 import { Bundler, preVerificationGas } from "../src/bundler.ts";
 import { loadConfig, type Config } from "../src/config.ts";
-import { RpcError } from "../src/errors.ts";
+import { ComposerFeeRejection, RpcError } from "../src/errors.ts";
 import {
   handleOpsData,
   type Fees,
@@ -64,6 +64,7 @@ class FakeGateway implements Gateway {
   receipts = new Map<Hash, RpcReceipt>();
   estimateFailure?: RpcError;
   submitFailures = 0;
+  rejectComposerFee = false;
   probeUnavailable = false;
   block = 10n;
   async assertReady() {}
@@ -75,6 +76,9 @@ class FakeGateway implements Gateway {
   }
   async getFees() {
     return { maxFeePerGas: 10n, maxPriorityFeePerGas: 2n };
+  }
+  async quoteBundle(_op: UserOperation) {
+    return { maxFeePerGas: 30n, maxPriorityFeePerGas: 8n };
   }
   async estimateBundle(_op: UserOperation) {
     if (this.estimateFailure) throw this.estimateFailure;
@@ -109,6 +113,7 @@ class FakeGateway implements Gateway {
   async submit(raw: Hex) {
     this.submitted.push(raw);
     if (this.submitFailures-- > 0) throw new Error("HTTP timeout");
+    if (this.rejectComposerFee) throw new ComposerFeeRejection();
     return keccak256(raw);
   }
   async getReceipt(hash: Hash) {
@@ -223,6 +228,31 @@ describe("EEZ bundler", () => {
     await bundler.send(operation());
     expect(gateway.signed).toHaveLength(1);
     expect(gateway.submitted[0]).toBe(gateway.submitted[1]);
+  });
+
+  test("a confirmed fee rejection releases the saved nonce for an operation with fresh caps", async () => {
+    const cfg = { ...config(), composerFeeQuotes: true };
+    const store = new OperationStore();
+    const gateway = new FakeGateway();
+    const bundler = new Bundler(cfg, gateway, store);
+    const op = operation();
+    const quote = await bundler.dispatch("eez_getUserOperationFeeQuote", [
+      toRpcUserOperation(op), cfg.entryPoint,
+    ]);
+    expect(quote).toEqual({ maxFeePerGas: "0x1e", maxPriorityFeePerGas: "0x8" });
+    expect(gateway.signed).toHaveLength(0);
+
+    gateway.submitFailures = 1;
+    await expect(bundler.send(op)).rejects.toMatchObject({ code: -32000 });
+    gateway.rejectComposerFee = true;
+    await bundler.recoverPending();
+    expect([...store.records.values()][0]?.status).toBe("rejected");
+    expect(gateway.submitted[1]).toBe(gateway.submitted[0]);
+
+    gateway.rejectComposerFee = false;
+    await expect(bundler.send(op)).rejects.toThrow("Refresh the proof");
+    await bundler.send({ ...op, maxFeePerGas: 30n, maxPriorityFeePerGas: 8n });
+    expect(gateway.signed.map((tx) => tx.nonce)).toEqual([7, 7]);
   });
 
   test("a failed disk write is retried before any identical request can broadcast", async () => {

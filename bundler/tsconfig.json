@@ -1,6 +1,7 @@
 {
   "extends": "../tsconfig.json",
   "compilerOptions": {
+    "maxNodeModuleJsDepth": 1,
     "lib": ["ESNext", "DOM"],
     "types": ["bun"]
   },

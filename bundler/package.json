@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "eez-rollupx-sdk": "github:eez-association/eez-rollupX#81404f15e57c699c398538b54447817774c70c1f",
     "viem": "2.56.3"
   },
   "devDependencies": {
