@@ -2,12 +2,15 @@ import {
   BaseError,
   RpcRequestError,
   createPublicClient,
+  decodeAbiParameters,
   decodeErrorResult,
+  decodeFunctionData,
   defineChain,
   encodeFunctionData,
   http,
   keccak256,
   parseAbi,
+  slice,
   stringToHex,
   toHex,
   type Address,
@@ -16,7 +19,8 @@ import {
 } from "viem";
 import { feeQuoteTransaction, requestFeeQuote } from "eez-rollupx-sdk/sdk/l2-fees.mjs";
 import { privateKeyToAccount } from "viem/accounts";
-import { entryPoint08Abi } from "viem/account-abstraction";
+import { entryPoint08Abi, getUserOperationHash } from "viem/account-abstraction";
+import { accountAbi, accountFactoryAbi, honkSignatureParameters } from "../../app/src/lib/abi.ts";
 import type { Config } from "./config.ts";
 import { ComposerFeeRejection, RpcError } from "./errors.ts";
 import { toPackedUserOperation, type UserOperation } from "./user-operation.ts";
@@ -25,6 +29,10 @@ const packedTuple =
   "(address sender,uint256 nonce,bytes initCode,bytes callData,bytes32 accountGasLimits,uint256 preVerificationGas,bytes32 gasFees,bytes paymasterAndData,bytes signature)";
 export const simulationAbi = parseAbi([
   `function probe(${packedTuple} op,uint8 phase)`,
+]);
+const accountVerifierAbi = parseAbi(["function verifier() view returns (address)"]);
+const authorizationAbi = parseAbi([
+  "function verifyAuth((uint256 rootsHash,bytes32 account,bytes32 nullifier,bool isOwner,bytes20 permissionHash,bytes32 messageHash) auth,bytes proof) view returns (bool)",
 ]);
 
 export function handleOpsData(op: UserOperation, beneficiary: Address): Hex {
@@ -65,7 +73,7 @@ export interface Gateway {
   estimateBundle(op: UserOperation, fees?: Fees): Promise<bigint>;
   estimateProbe(op: UserOperation, phase: 0 | 1): Promise<bigint>;
   getFees(): Promise<Fees>;
-  quoteBundle(op: UserOperation): Promise<Fees>;
+  quoteAuthorization(op: UserOperation): Promise<Fees>;
   getPendingNonce(): Promise<number>;
   getBlockNumber(): Promise<bigint>;
   signBundle(
@@ -256,17 +264,39 @@ export class ViemGateway implements Gateway {
     return this.source.estimateFeesPerGas();
   }
 
-  async quoteBundle(op: UserOperation): Promise<Fees> {
+  async quoteAuthorization(op: UserOperation): Promise<Fees> {
     const chainId = toHex(this.config.chainId);
-    const transaction = {
-      type: "0x2",
-      chainId,
-      from: this.address,
-      to: this.config.entryPoint,
-      value: "0x0",
-      data: handleOpsData(op, this.address),
-    };
     try {
+      const [stub] = decodeAbiParameters(honkSignatureParameters, op.signature);
+      const deployment = op.factoryData ? decodeFunctionData({ abi: accountFactoryAbi, data: op.factoryData }) : undefined;
+      if (deployment && deployment.functionName !== "createAccount")
+        throw new RpcError(-32602, "Composer fee quotes require AccountFactory.createAccount calldata");
+      const implementation = deployment?.args[0] ?? op.sender;
+      const factoryOwner = deployment?.args[1];
+      const [verifier, account] = await Promise.all([
+        this.source.readContract({ address: implementation, abi: accountVerifierAbi, functionName: "verifier" }),
+        factoryOwner ?? this.source.readContract({ address: op.sender, abi: accountAbi, functionName: "owner" }),
+      ]);
+      const messageHash = getUserOperationHash({
+        userOperation: op, entryPointAddress: this.config.entryPoint, entryPointVersion: "0.8", chainId: this.config.chainId,
+      });
+      // Price the cross-chain authorization call with the full-size dummy proof.
+      // A false verification result is valid for this advisory, unsigned quote.
+      const transaction = {
+        type: "0x2",
+        chainId,
+        from: this.address,
+        to: verifier,
+        value: "0x0",
+        data: encodeFunctionData({
+          abi: authorizationAbi,
+          functionName: "verifyAuth",
+          args: [{
+            rootsHash: stub.rootsHash, account, nullifier: stub.nullifier, isOwner: stub.isOwner, messageHash,
+            permissionHash: stub.permission === "0x" ? toHex(0n, { size: 20 }) : slice(keccak256(stub.permission), 0, 20),
+          }, stub.proof],
+        }),
+      };
       const [quote, balance] = await Promise.all([
         requestFeeQuote({
           rpc: (method: string, params: unknown[]) =>
@@ -285,7 +315,7 @@ export class ViemGateway implements Gateway {
         maxTotalFee: balance,
       });
       if (BigInt(quoted.gas) > this.config.maxBundleGas)
-        throw new RpcError(-32500, "Composed transaction exceeds MAX_BUNDLE_GAS");
+        throw new RpcError(-32500, "Authorization quote exceeds MAX_BUNDLE_GAS");
       return {
         maxFeePerGas: BigInt(quoted.maxFeePerGas),
         maxPriorityFeePerGas: BigInt(quoted.maxPriorityFeePerGas),

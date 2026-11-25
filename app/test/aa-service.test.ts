@@ -144,6 +144,8 @@ function fixture(configOverrides: Partial<AAServiceConfig> = {}) {
     receiptMissing: false,
     failSend: false,
     failEstimate: false,
+    failComposerQuote: false,
+    composerFees: { maxFeePerGas: "0xc8", maxPriorityFeePerGas: "0x32" },
     wrongSubmittedHash: false,
     isFinal: false,
     legacyPaymaster: false,
@@ -356,7 +358,8 @@ function fixture(configOverrides: Partial<AAServiceConfig> = {}) {
           }
           case "eez_getUserOperationFeeQuote": {
             expect(params[1]).toBe(ENTRY_POINT);
-            return result({ maxFeePerGas: "0xc8", maxPriorityFeePerGas: "0x32" });
+            if (state.failComposerQuote) return error("Composer quote unavailable");
+            return result(state.composerFees);
           }
           case "eth_sendUserOperation": {
             expect(params[1]).toBe(ENTRY_POINT);
@@ -1075,25 +1078,55 @@ test("plain ETH transfers use smaller starting gas limits at the quoted fee", as
   expect(contractEstimate.verificationGasLimit).toBeUndefined();
 });
 
-test("composer fees are quoted on the proved operation and signed with the same transfer and execution gas", async () => {
+test("composer fee increases are quoted with the dummy proof before the sole authorization", async () => {
   const f = fixture({ composerFeeQuotes: true });
   const r = await record(f);
   const { input, signed } = request(f, r);
   const prepared = await f.service.prepare(input);
-  expect(signed).toHaveLength(2);
+  expect(signed).toHaveLength(1);
   const quoted = rpcCalls(f, "eez_getUserOperationFeeQuote")[0].params[0] as RpcOperation;
   const [authorization] = decodeAbiParameters(honkSignatureParameters, quoted.signature as Hex);
-  expect(authorization.proof.slice(0, 66)).toBe(signed[0].userOpHash);
+  expect(authorization.proof).toBe(`0x${"01".repeat(ACCOUNT_PROOF_BYTE_LENGTH)}`);
+  expect(authorization.nullifier).toBe(`0x${"01".repeat(32)}`);
+  expect(f.events.indexOf("/bundler:eth_estimateUserOperationGas")).toBeLessThan(f.events.indexOf("/bundler:eez_getUserOperationFeeQuote"));
+  expect(f.events.indexOf("/bundler:eez_getUserOperationFeeQuote")).toBeLessThan(f.events.indexOf("authorize:final"));
   expect(prepared.operation).toMatchObject({
     maxFeePerGas: 200n,
     maxPriorityFeePerGas: 50n,
-    callData: signed[0].operation.callData,
-    callGasLimit: signed[0].operation.callGasLimit,
-    verificationGasLimit: signed[0].operation.verificationGasLimit,
+    callData: quoted.callData as Hex,
+    callGasLimit: BigInt(quoted.callGasLimit),
+    verificationGasLimit: BigInt(quoted.verificationGasLimit),
+    preVerificationGas: BigInt(quoted.preVerificationGas) + 64n * 40n,
   });
-  expect(prepared.userOpHash).toBe(signed[1].userOpHash);
-  expect(prepared.userOpHash).not.toBe(signed[0].userOpHash);
+  expect(prepared.userOpHash).toBe(signed[0].userOpHash);
+  expect(signed[0].operation.maxFeePerGas).toBe(200n);
+  expect(signed[0].operation.maxPriorityFeePerGas).toBe(50n);
+  const receipt = await f.service.send(prepared, async () => {});
+  expect(receipt.userOpHash).toBe(signed[0].userOpHash);
+  expect(f.sent[0].signature).toBe(prepared.operation.signature);
+  expect(f.sent[0].signature).not.toBe(quoted.signature);
+  expect(signed).toHaveLength(1);
+});
+
+test("an unavailable composer quote fails before asking for approval", async () => {
+  const f = fixture({ composerFeeQuotes: true });
+  f.state.failComposerQuote = true;
+  const { input, signed } = request(f, await record(f));
+  await expect(f.service.prepare(input)).rejects.toThrow("Composer quote unavailable");
+  expect(signed).toHaveLength(0);
   expect(f.sent).toHaveLength(0);
+});
+
+test("a lower Composer quote preserves the market fee caps and still signs once", async () => {
+  const f = fixture({ composerFeeQuotes: true });
+  f.state.composerFees = { maxFeePerGas: "0x50", maxPriorityFeePerGas: "0x1" };
+  const { input, signed } = request(f, await record(f));
+  const prepared = await f.service.prepare(input);
+  const quoted = rpcCalls(f, "eez_getUserOperationFeeQuote")[0].params[0] as RpcOperation;
+  expect(prepared.operation).toMatchObject({
+    maxFeePerGas: 100n, maxPriorityFeePerGas: 2n, preVerificationGas: BigInt(quoted.preVerificationGas),
+  });
+  expect(signed).toHaveLength(1);
 });
 
 test.each(["legacyPaymaster", "invalidPaymasterGas"] as const)(

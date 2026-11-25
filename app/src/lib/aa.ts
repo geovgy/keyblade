@@ -528,13 +528,10 @@ export function createAAService(
         ? { factory: config.factory, factoryData: factoryData(r) }
         : {}),
     };
-    const proofInputs = {
+    return authorizeOperation({
       chainId: config.chain.id,
       entryPoint: config.entryPoint,
       authorize: prove,
-    };
-    const prepared = await authorizeOperation({
-      ...proofInputs,
       operation,
       finalize: async (op) => {
         let sponsorshipIsFinal = false;
@@ -626,36 +623,28 @@ export function createAAService(
               "Final sponsorship gas is insufficient; request a fresh sponsorship",
             );
         }
-        return op;
+        if (!config.composerFeeQuotes || request.sponsor) return op;
+        // Quote the cross-chain authorization call with the dummy proof before signing.
+        const quote = await clients.bundler.request({
+          method: "eez_getUserOperationFeeQuote",
+          params: [formatUserOperationRequest(op), config.entryPoint],
+        });
+        const quotedCap = BigInt(quote.maxFeePerGas);
+        const quotedTip = BigInt(quote.maxPriorityFeePerGas);
+        if (quotedTip < 0n || quotedCap <= 0n || quotedTip > quotedCap || quotedCap >= 1n << 120n)
+          throw new Error("Bundler returned invalid composer fee caps");
+        const maxFeePerGas = quotedCap > op.maxFeePerGas ? quotedCap : op.maxFeePerGas;
+        const maxPriorityFeePerGas = quotedTip > op.maxPriorityFeePerGas ? quotedTip : op.maxPriorityFeePerGas;
+        if (maxFeePerGas === op.maxFeePerGas && maxPriorityFeePerGas === op.maxPriorityFeePerGas)
+          return op;
+        // Reserve for the 32-byte fee word and the overhead word it changes.
+        return {
+          ...op,
+          maxFeePerGas,
+          maxPriorityFeePerGas,
+          preVerificationGas: op.preVerificationGas + 64n * 40n,
+        };
       },
-    });
-    if (!config.composerFeeQuotes || request.sponsor) return prepared;
-    // The exact handleOps quote needs a valid proof to exercise the RollupX call.
-    const quote = await clients.bundler.request({
-      method: "eez_getUserOperationFeeQuote",
-      params: [formatUserOperationRequest(prepared.operation), config.entryPoint],
-    });
-    const quotedCap = BigInt(quote.maxFeePerGas);
-    const quotedTip = BigInt(quote.maxPriorityFeePerGas);
-    if (quotedTip < 0n || quotedCap <= 0n || quotedTip > quotedCap || quotedCap >= 1n << 120n)
-      throw new Error("Bundler returned invalid composer fee caps");
-    const op = prepared.operation;
-    const maxFeePerGas = quotedCap > op.maxFeePerGas ? quotedCap : op.maxFeePerGas;
-    const maxPriorityFeePerGas = quotedTip > op.maxPriorityFeePerGas ? quotedTip : op.maxPriorityFeePerGas;
-    if (maxFeePerGas === op.maxFeePerGas && maxPriorityFeePerGas === op.maxPriorityFeePerGas)
-      return prepared;
-    // Fee bytes can increase calldata cost and change the signed hash. Reserve
-    // for the 32-byte fee word and the 32-byte overhead word this changes.
-    return authorizeOperation({
-      ...proofInputs,
-      operation: {
-        ...op,
-        signature: stub,
-        maxFeePerGas,
-        maxPriorityFeePerGas,
-        preVerificationGas: op.preVerificationGas + 64n * 40n,
-      },
-      finalize: async (operation) => operation,
     });
   }
   function checkedOperation(prepared: Awaited<ReturnType<typeof prepare>>) {

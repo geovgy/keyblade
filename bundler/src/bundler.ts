@@ -136,7 +136,7 @@ export class Bundler {
         this.checkSubmission(op);
         const [market, quote] = await Promise.all([
           this.gateway.getFees(),
-          this.gateway.quoteBundle(op),
+          this.gateway.quoteAuthorization(op),
         ]);
         return {
           maxFeePerGas: toHex(max(market.maxFeePerGas, quote.maxFeePerGas)),

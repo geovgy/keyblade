@@ -77,7 +77,7 @@ class FakeGateway implements Gateway {
   async getFees() {
     return { maxFeePerGas: 10n, maxPriorityFeePerGas: 2n };
   }
-  async quoteBundle(_op: UserOperation) {
+  async quoteAuthorization(_op: UserOperation) {
     return { maxFeePerGas: 30n, maxPriorityFeePerGas: 8n };
   }
   async estimateBundle(_op: UserOperation) {

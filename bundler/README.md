@@ -33,6 +33,7 @@ Send JSON-RPC 2.0 POST requests. These methods use ERC-7769's unpacked v0.7/v0.8
 | `eth_supportedEntryPoints` | `[]` | Configured v0.8 EntryPoint |
 | `eth_sendUserOperation` | `[operation, entryPoint]` | v0.8 UserOperation hash after composed preflight and acknowledged submission |
 | `eth_estimateUserOperationGas` | `[operation, entryPoint, overrides?]` | `preVerificationGas`, `verificationGasLimit`, `callGasLimit`, and optional `paymasterVerificationGasLimit` |
+| `eez_getUserOperationFeeQuote` | `[operation, entryPoint]` | Advisory fee caps from the cross-chain authorization call when `EEZ_COMPOSER_FEE_QUOTES=true` |
 | `eth_getUserOperationByHash` | `[userOpHash]` | Saved operation and inclusion metadata, or `null` |
 | `eth_getUserOperationReceipt` | `[userOpHash]` | Operation-specific success/gas/logs and complete outer receipt, or `null` |
 
@@ -51,6 +52,8 @@ All RPC quantities use minimal hexadecimal encoding and byte arrays use even-len
 Ordinary `eth_call` on the composer ingress forwards to L1. This bundler therefore uses the composer's cross-chain `eth_estimateGas` to preflight the **real, unchanged `handleOps` transaction** before any submission. Signature validity, account creation, nonce, validity windows and prefunding are enforced by the canonical EntryPoint path. A simulation failure never falls back to assuming successful authorization or to a public RPC submission.
 
 For gas estimates, `EEZBundlerSimulation.probe` invokes the canonical EntryPoint's `delegateAndRevert`. The delegate frame runs genuine v0.8 prepayment validation in the correct EntryPoint context and optionally account execution and paymaster `postOp`. It ignores returned signature/time-range validation data for estimation, and reverts all factory, nonce, deposit and application changes before the probe returns. The bundler searches validation and execution caps separately and rechecks their combination. This helper is never the destination of a submitted UserOperation transaction.
+
+For Composer fee quotes, submit the gas-estimated operation with its dummy Honk proof. The bundler prices the AccountV08 authorization proxy call before the user approves the operation. This quote covers the authorization call, and Composer evaluates the full signed operation at admission.
 
 Provide a correctly shaped stub signature. AccountV08 must be able to ABI-decode it as `HonkSignature`; permission fields should exercise the intended validation path. Match the final proof's byte length when estimating calldata overhead. Omitted fees default to zero for estimation. Supplied gas limits bound the search. Paymaster `postOp` gas is not estimated: supply `paymasterPostOpGasLimit` sufficient for the paymaster's behavior. Empty or omitted state overrides are accepted; nonempty overrides return an explicit unsupported error because current RollupX cross-chain estimation does not support them.
 

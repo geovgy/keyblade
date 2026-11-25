@@ -10,6 +10,8 @@ Call `service.prepare({ record, ownerLeaf, target, value, data, rootsHash, permi
 
 The service estimates gas with an ABI-encoded dummy Honk signature. Its proof has the deployed account circuit's fixed byte length (10,304 bytes); the proof and nullifier use nonzero bytes to reserve the maximum final calldata cost. Simulation requires no wallet signature, passkey assertion, witness or proof generation.
 
+When Composer fee quotes are enabled for an unsponsored operation, the bundler uses this dummy proof to obtain an advisory quote for the cross-chain authorization call. The service applies the fee caps before requesting authorization. The bundler validates the signed `handleOps` transaction before broadcast.
+
 The `authorize` callback receives `{ stage: 'final', userOpHash, typedData, operation }` once, after fees, gas and paymaster fields are finalized. Sign the supplied EntryPoint v0.8 typed data with `wallet.signTypedData` (or authorize that digest with the selected passkey), then build the genuine Noir authorization proof for `userOpHash`.
 
 The UI preloads public proving resources while the builder is open and finishes setup before requesting approval. `Prover.preload()` initializes the circuit and engine without executing a witness or generating a proof. A prepared prover can be supplied as the second argument to `prepareAuthorization(options, prover)`; the caller then owns its cleanup. `options.onProgress` reports the actual witness, engine and proof stages. The generated browser artifact includes an account verification key bound to the circuit bytecode and backend version, so proving skips recomputing that public key. Only public setup data is cached.
