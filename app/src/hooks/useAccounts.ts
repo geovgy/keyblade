@@ -3,7 +3,6 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useWalletClient, useSwitchChain } from "wagmi";
 import {
   createPublicClient,
-  decodeFunctionData,
   http,
   toHex,
   type Address,
@@ -16,11 +15,13 @@ import { executionChain } from "../lib/wallet";
 import { credentialForSigner } from "../lib/passkey";
 import { provePasskey } from "../lib/webauthn";
 import { Prover } from "../lib/prover";
-import { accountAbi, entryPointAbi } from "../lib/abi";
+import { entryPointAbi } from "../lib/abi";
 import {
   createAAService,
+  decodeAccountExecution,
   restorePending,
   UserOperationExecutionError,
+  type AccountExecution,
   type ExecuteRequest,
   type PendingOperation,
 } from "../lib/aa";
@@ -43,12 +44,9 @@ import {
   type SavedStealthAccount,
 } from "../lib/storage";
 
-type ExecutionInput = {
+type ExecutionInput = AccountExecution & {
   record: SavedStealthAccount;
   leaf: KeystoreLeafRecord;
-  target: Address;
-  value: bigint;
-  data: Hex;
   permission: Hex;
   sponsor: boolean;
   authMode?: "ecdsa" | "passkey";
@@ -60,7 +58,7 @@ export function useAccounts(
   snapshot?: RegistrySnapshot,
 ) {
   const queryClient = useQueryClient();
-  const [stage, setStage] = useState("");
+  const [stage, setStage] = useState<string | { transactionHash: Hex }>("");
   const [revision, setRevision] = useState(0);
   const preloaded = useRef<{ mode: "ecdsa" | "passkey"; prover: Prover }>();
   const preload = useCallback((mode: "ecdsa" | "passkey") => {
@@ -242,7 +240,7 @@ export function useAccounts(
         saved = pending;
       });
       if (saved) clearNonce(saved);
-      setStage(`Operation confirmed: ${receipt.receipt.transactionHash}`);
+      setStage({ transactionHash: receipt.receipt.transactionHash });
       return receipt;
     } catch (error) {
       if (error instanceof UserOperationExecutionError && saved) {
@@ -268,7 +266,7 @@ export function useAccounts(
     try {
       const receipt = await service.receipt(restored);
       clearNonce(pending);
-      setStage(`Operation confirmed: ${receipt.receipt.transactionHash}`);
+      setStage({ transactionHash: receipt.receipt.transactionHash });
       return true;
     } catch (error) {
       if (error instanceof UserOperationExecutionError) {
@@ -374,21 +372,10 @@ export function useAccounts(
         throw new Error(
           "Restore this account’s blinding from a recovery file first",
         );
-      const call = decodeFunctionData({
-        abi: accountAbi,
-        data: restored.operation.callData,
-      });
-      if (call.functionName !== "execute")
-        throw new Error(
-          "Pending operation is not a supported account execution",
-        );
-      const [target, value, data] = call.args;
       const input = await request({
         record,
         leaf,
-        target,
-        value,
-        data,
+        ...decodeAccountExecution(restored.operation.callData),
         permission,
         sponsor,
         authMode,

@@ -20,7 +20,9 @@ import { getUserOperationHash } from "viem/account-abstraction";
 import { poseidon2Hash } from "@zkpassport/poseidon2";
 import {
   ACCOUNT_PROOF_BYTE_LENGTH,
+  accountExecutionData,
   createAAService,
+  decodeAccountExecution,
   executionData,
   factoryData,
   restorePending,
@@ -29,6 +31,7 @@ import {
   UserOperationNonceChangedError,
   type AARecord,
   type AAServiceConfig,
+  type AccountCall,
   type AuthorizationContext,
   type ExecuteRequest,
   type HonkSignature,
@@ -481,7 +484,7 @@ function request(
   overrides: Partial<ExecuteRequest> = {},
 ) {
   const signed: Authorization[] = [];
-  const input: ExecuteRequest = {
+  const input: ExecuteRequest & AccountCall = {
     record: r,
     ownerLeaf: leaf,
     target: TARGET,
@@ -1076,6 +1079,51 @@ test("plain ETH transfers use smaller starting gas limits at the quoted fee", as
   const contractEstimate = rpcCalls(f, "eth_estimateUserOperationGas")[1].params[0] as RpcOperation;
   expect(contractEstimate.callGasLimit).toBeUndefined();
   expect(contractEstimate.verificationGasLimit).toBeUndefined();
+});
+
+test("ordered batch calls share dummy-proof estimation and one final approval", async () => {
+  const f = fixture({ composerFeeQuotes: true, transferVerificationGasLimit: 3_000_000n });
+  const batch = [
+    { target: TARGET, value: 1000n, data: "0x" },
+    { target: address(23), value: 0n, data: "0x11223344" },
+  ] as const;
+  const { input, signed } = request(f, await record(f), { batch });
+  const prepared = await f.service.prepare(input);
+  expect(decodeFunctionData({ abi: accountAbi, data: prepared.operation.callData })).toEqual({
+    functionName: "executeBatch", args: [batch],
+  });
+  const estimate = rpcCalls(f, "eth_estimateUserOperationGas")[0].params[0] as RpcOperation;
+  expect(estimate.callData).toBe(prepared.operation.callData);
+  expect(estimate.callGasLimit).toBeUndefined();
+  expect(estimate.verificationGasLimit).toBeUndefined();
+  expect(signed).toHaveLength(1);
+  expect(signed[0].operation.callData).toBe(prepared.operation.callData);
+  await f.service.send(prepared, async () => {});
+  expect(f.sent).toHaveLength(1);
+  expect(f.sent[0].callData).toBe(prepared.operation.callData);
+});
+
+test("a batch matches an exact batch permission and refresh keeps the saved call order", async () => {
+  const f = fixture(), r = await record(f);
+  const batch = [
+    { target: TARGET, value: 10n, data: "0x" },
+    { target: address(23), value: 20n, data: "0x" },
+  ] as const;
+  const callData = accountExecutionData({ batch });
+  const permission = encodePermission({ account: r.aaAddress, callData });
+  const signer = { permission, ownerLeaf: withPermission(permission) };
+  const original = await f.service.prepare(request(f, r, { ...signer, batch }).input);
+  const saved = serializePending(original, CHAIN.id, ENTRY_POINT);
+  const restored = restorePending(saved, CHAIN.id, ENTRY_POINT);
+  expect(decodeAccountExecution(restored.operation.callData)).toEqual({ batch });
+  const refreshed = await f.service.reprepare(restored, request(f, r, {
+    ...signer, ...decodeAccountExecution(restored.operation.callData),
+  }).input);
+  expect(refreshed.operation.callData).toBe(callData);
+  const { input, signed } = request(f, r, { ...signer, batch: [...batch].reverse() });
+  await expect(f.service.reprepare(restored, input)).rejects.toThrow("changes pending intent");
+  await expect(f.service.prepare(input)).rejects.toThrow("Execution does not match permission");
+  expect(signed).toHaveLength(0);
 });
 
 test("composer fee increases are quoted with the dummy proof before the sole authorization", async () => {

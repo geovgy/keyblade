@@ -16,6 +16,13 @@ export function decodeSignerPermission(permission: Hex) {
   return decodeAbiParameters(permissionParameters, permission)[0];
 }
 
+export function matchesPermissionCalldata(restriction: Hex, callData: Hex): boolean {
+  if (restriction === "0x") return true;
+  if (restriction.length < 10) return false;
+  const candidate = restriction.length === 10 ? callData.slice(0, 10) : callData;
+  return restriction.toLowerCase() === candidate.toLowerCase();
+}
+
 export function encodeSignerPermission(fields: PermissionFields, chainId = 0n): Hex {
   const account = fields.account.trim();
   if (!isAddress(account) || account === zeroAddress)

@@ -1,4 +1,5 @@
 import {
+  decodeFunctionData,
   encodeAbiParameters,
   encodeFunctionData,
   getAddress,
@@ -103,6 +104,24 @@ export const executionData = (target: Address, value: bigint, data: Hex): Hex =>
     functionName: "execute",
     args: [target, value, data],
   });
+export type AccountCall = { target: Address; value: bigint; data: Hex };
+export type AccountExecution = AccountCall | { batch: readonly AccountCall[] };
+
+export function accountExecutionData(execution: AccountExecution): Hex {
+  if (!("batch" in execution)) return executionData(execution.target, execution.value, execution.data);
+  if (!execution.batch.length) throw new Error("A transaction must include at least one call");
+  return encodeFunctionData({ abi: accountAbi, functionName: "executeBatch", args: [execution.batch] });
+}
+
+export function decodeAccountExecution(callData: Hex): AccountExecution {
+  const call = decodeFunctionData({ abi: accountAbi, data: callData });
+  if (call.functionName === "executeBatch") return { batch: call.args[0] };
+  if (call.functionName === "execute") {
+    const [target, value, data] = call.args;
+    return { target, value, data };
+  }
+  throw new Error("Pending operation is not a supported account execution");
+}
 export type Operation = UserOperation<"0.8">;
 /** Callbacks must return complete final gas/paymaster fields before authorization. */
 export async function authorizeOperation(input: {
@@ -183,7 +202,7 @@ import {
 import { createBundlerClient } from "viem/account-abstraction";
 import { createPimlicoClient } from "permissionless/clients/pimlico";
 import { entryPointAbi } from "./abi";
-import { decodeSignerPermission, signerPermissionHash } from "./signer-permission";
+import { decodeSignerPermission, matchesPermissionCalldata, signerPermissionHash } from "./signer-permission";
 import {
   accountAddress as keystoreAddress,
   type KeystoreLeafRecord,
@@ -230,12 +249,9 @@ export type AAClients = ReturnType<typeof createAAClients>;
 export type AuthorizationContext = Parameters<
   Parameters<typeof authorizeOperation>[0]["authorize"]
 >[0];
-export type ExecuteRequest = {
+export type ExecuteRequest = AccountExecution & {
   record: AARecord;
   ownerLeaf: KeystoreLeafRecord;
-  target: Address;
-  value: bigint;
-  data: Hex;
   rootsHash: bigint;
   permission?: Hex;
   sponsor?: boolean;
@@ -359,6 +375,9 @@ export function createAAService(
     original?: Readonly<Operation>,
   ) {
     const r = request.record;
+    const callData = accountExecutionData(request);
+    const transferTarget = !("batch" in request) && request.value > 0n && request.data === "0x" &&
+      BigInt(request.target) > 0xffffn ? request.target : undefined;
     if (
       !sameAddress(r.factory, config.factory) ||
       !sameAddress(r.implementation, config.implementation) ||
@@ -455,7 +474,6 @@ export function createAAService(
       ) !== BigInt(r.accountAddress)
     )
       throw new Error("Account owner mismatch");
-    const callData = executionData(request.target, request.value, request.data);
     if (original)
       assertIntent(original, {
         sender: r.aaAddress,
@@ -482,13 +500,7 @@ export function createAAService(
         (p.endTime !== 0n && p.endTime < block.timestamp)
       )
         throw new Error("Permission is not valid for account, chain or time");
-      if (
-        p.callData !== "0x" &&
-        (p.callData.length < 10 ||
-          (p.callData.length === 10
-            ? p.callData.toLowerCase() !== callData.slice(0, 10).toLowerCase()
-            : p.callData.toLowerCase() !== callData.toLowerCase()))
-      )
+      if (!matchesPermissionCalldata(p.callData, callData))
         throw new Error("Execution does not match permission");
     }
     const template = { isOwner, permission, rootsHash: request.rootsHash };
@@ -547,11 +559,9 @@ export function createAAService(
         }
         // Empty-data ETH transfers to ordinary addresses do not need a multi-million
         // gas execution probe. EntryPoint prefunds against the probe's starting limits.
-        const transferCandidate = transferVerificationGasLimit !== undefined &&
-          !op.paymaster && request.value > 0n && request.data === "0x" &&
-          BigInt(request.target) > 0xffffn;
+        const transferCandidate = transferVerificationGasLimit !== undefined && !op.paymaster && transferTarget;
         const recipientCode = transferCandidate
-          ? await clients.public.getCode({ address: request.target })
+          ? await clients.public.getCode({ address: transferCandidate })
           : undefined;
         const plainTransfer = transferCandidate && (!recipientCode || recipientCode === "0x");
         const estimateInput = {
@@ -668,14 +678,13 @@ export function createAAService(
     const { operation: original } = checkedOperation(prepared);
     // Copy the caller's intent before any await. Keep both signed attempts in
     // recovery until chain reconciliation resolves this exact sender and nonce.
-    const replacementRequest = { ...request, record: { ...request.record } };
+    const replacementRequest = {
+      ...request, record: { ...request.record },
+      ...("batch" in request ? { batch: request.batch.map(call => ({ ...call })) } : {}),
+    };
     assertIntent(original, {
       sender: replacementRequest.record.aaAddress,
-      callData: executionData(
-        replacementRequest.target,
-        replacementRequest.value,
-        replacementRequest.data,
-      ),
+      callData: accountExecutionData(replacementRequest),
       ...(original.factory
         ? {
             factory: replacementRequest.record.factory,

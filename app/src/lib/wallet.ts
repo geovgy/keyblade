@@ -6,6 +6,7 @@ import {
   type Address,
   type Hex,
 } from "viem";
+import { mainnet } from "viem/chains";
 import { createIdentity, type KeystoreIdentity } from "./keystore";
 import { config } from "./config";
 export const rollupChain = defineChain({
@@ -16,7 +17,8 @@ export const rollupChain = defineChain({
 });
 export const executionChain = defineChain({
   id: config.executionChainId ?? 31338,
-  name: "Execution",
+  name: config.localDemo ? rollupChain.name : config.executionChainId === mainnet.id ? mainnet.name : "Execution network",
+  blockExplorers: config.executionChainId === mainnet.id ? mainnet.blockExplorers : undefined,
   nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
   rpcUrls: {
     default: { http: [config.executionRpc ?? "http://localhost:8546"] },

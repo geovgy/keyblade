@@ -291,7 +291,7 @@ export function RegistryPanel({ scope, identity, registry }: {
             <PermissionTimeInput label="End time" value={permissionFields.endTime} help="Leave blank for no expiry." onChange={endTime => setPermissionFields({ ...permissionFields, endTime })} />
           </div>
           <label>Call data<textarea rows={3} value={permissionFields.callData} placeholder="0x" spellCheck={false} onChange={event => setPermissionFields({ ...permissionFields, callData: event.target.value })} />
-            <span className="field-help">Use 0x to allow any call. A four-byte selector allows every call to that method. Full account calldata matches the exact call, including the account’s execute wrapper.</span></label>
+            <span className="field-help">Use 0x to allow any call. A four-byte selector allows every call to that method. Full account calldata matches the exact operation, including its execute or executeBatch wrapper.</span></label>
           {permissionError && Object.values(permissionFields).some(Boolean) && <p role="alert" className="field-help">{permissionError}</p>}
         </fieldset>}
       </>}

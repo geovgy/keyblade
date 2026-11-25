@@ -7,6 +7,7 @@ export const accountAbi = parseAbi([
   "function owner() view returns (bytes32)",
   "function registry() view returns (address,uint256)",
   "function execute(address dest,uint256 value,bytes func)",
+  "function executeBatch((address target, uint256 value, bytes data)[] calls)",
 ]);
 export const entryPointAbi = parseAbi([
   "function getNonce(address sender,uint192 key) view returns (uint256)",

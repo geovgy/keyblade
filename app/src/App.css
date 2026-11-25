@@ -144,6 +144,12 @@ select {
 .field-label { display: flex; align-items: center; gap: 7px; }
 .field-label-note { margin-left: auto; font-size: 10px; color: #716b61; font-weight: 400; }
 .transaction-fields { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 14px; }
+.transaction-calls { display: grid; gap: 14px; }
+.transaction-call { display: grid; gap: 14px; min-width: 0; }
+.batch-call { padding: 14px; border: 1px solid #dfdad1; border-radius: 5px; }
+.transaction-call-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.transaction-call-heading h4 { margin: 0; font-size: 13px; font-weight: 600; }
+.builder-form .transaction-calls .field-help { margin: 0; }
 .amount-input { display: flex; position: relative; }
 .amount-input input { padding-right: 43px; }
 .amount-input > span { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: #716b61; font-size: 11px; pointer-events: none; }
@@ -158,6 +164,7 @@ select {
 .builder-submit p { font-size: 11px; margin: 0; max-width: 230px; }
 .builder-submit button { flex-shrink: 0; font-size: 12px; }
 .transaction-status { font-size: 12px; padding: 12px 14px; background: #f4f1eb; border-radius: 8px; overflow-wrap: anywhere; }
+.transaction-status a { text-decoration: underline; }
 .pending-transaction { display: grid; gap: 10px; }
 .pending-transaction p { margin: 0; font-size: 11px; }
 .accounts-error { margin: 0 24px 24px; }

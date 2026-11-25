@@ -1,15 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAccount } from "wagmi";
 import { ArrowUpRight, Check, ChevronRight, Copy, Plus, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
 import { errorText } from "../lib/errors";
-import { formatEther, isAddress, parseEther, toHex, type Address, type Hex } from "viem";
+import { formatEther, isAddress, maxUint256, parseEther, toHex, type Hex } from "viem";
 import { config } from "../lib/config";
+import { executionChain } from "../lib/wallet";
+import { accountExecutionData, type AccountExecution } from "../lib/aa";
 import type { KeystoreIdentity } from "../lib/keystore";
 import type { RecoveryScope } from "../lib/storage";
 import type { RegistrySnapshot } from "../lib/registry";
 import { readRecovery } from "../lib/storage";
 import { credentialForSigner, isPasskeySigner } from "../lib/passkey";
-import { signerPermissionHash } from "../lib/signer-permission";
+import { decodeSignerPermission, matchesPermissionCalldata, signerPermissionHash } from "../lib/signer-permission";
 import { stealthAccountName } from "../lib/stealth-accounts";
 import { inspectWitnesses } from "../hooks/witnesses";
 import { useAccounts } from "../hooks/useAccounts";
@@ -21,6 +23,22 @@ import { Card } from "./card";
 const shortAddress = (address: string) => `${address.slice(0, 8)}…${address.slice(-6)}`;
 const signerAddress = (address: string) => toHex(BigInt(address), { size: 20 });
 const validBytes = (value: string) => /^0x([\da-f]{2})*$/i.test(value);
+const emptyCall = { target: "", amount: "0", data: "0x" };
+type CallFields = typeof emptyCall & { id: number };
+
+function buildExecution(fields: CallFields[]): AccountExecution | undefined {
+  try {
+    const calls = fields.map(({ target, amount, data }) => {
+      const value = parseEther(amount);
+      if (!isAddress(target) || value < 0n || value > maxUint256 || !validBytes(data))
+        throw new Error("Invalid call");
+      return { target, value, data: data.replace(/^0X/, "0x") as Hex };
+    });
+    return calls.length === 1 ? calls[0] : { batch: calls };
+  } catch {
+    return undefined;
+  }
+}
 
 export function AccountsPanel({ scope, identity, snapshot }: {
   scope: RecoveryScope;
@@ -33,9 +51,8 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   const [accountId, setAccountId] = useState("");
   const [leafId, setLeafId] = useState("");
   const [authMode, setAuthMode] = useState<"ecdsa" | "passkey" | "">("");
-  const [target, setTarget] = useState("");
-  const [value, setValue] = useState("0");
-  const [data, setData] = useState("0x");
+  const [calls, setCalls] = useState<CallFields[]>([{ id: 0, ...emptyCall }]);
+  const nextCallId = useRef(1);
   const [manualPermission, setManualPermission] = useState<{ signer: string; value: string }>();
   const [sponsor, setSponsor] = useState(false);
   const [stageAccountId, setStageAccountId] = useState("");
@@ -61,6 +78,7 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   const pending = record ? accounts.pending.filter(p =>
     p.operation.sender.toLowerCase() === record.aaAddress.toLowerCase()) : [];
   const busy = accounts.execute.isPending || accounts.retry.isPending || accounts.refresh.isPending;
+  const explorer = executionChain.blockExplorers?.default.url;
   const matchingWallet = !!leaf && !!connected && BigInt(leaf.keystore.signer.address) === BigInt(connected);
   const method = authMode || (leaf?.keystore.signer.ecdsa_enabled ? "ecdsa" : "passkey");
   const credential = leaf ? credentialForSigner(recovery.passkeys, leaf.keystore.signer, window.location.hostname) : undefined;
@@ -70,14 +88,25 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   useEffect(() => {
     if (canPreload) return preload(method);
   }, [canPreload, method, preload]);
-  let valid = false;
-  try {
-    valid = !!record && !!leaf && canSign && isAddress(target) &&
-      parseEther(value) >= 0n && validBytes(data) && validPermission;
-  } catch { /* Invalid form values keep submission disabled. */ }
+  const execution = buildExecution(calls);
+  const batch = calls.length > 1;
+  let permissionMatchesCall = true;
+  if (execution && leaf && !leaf.keystore.signer.is_owner && validPermission) {
+    try { permissionMatchesCall = matchesPermissionCalldata(decodeSignerPermission(permission as Hex).callData, accountExecutionData(execution)); }
+    catch { permissionMatchesCall = false; }
+  }
+  const valid = !!execution && canSign && validPermission && permissionMatchesCall;
+
+  function updateCall(id: number, field: keyof typeof emptyCall, value: string) {
+    setCalls(current => current.map(call => call.id === id ? { ...call, [field]: value } : call));
+  }
+  function addCall() {
+    const id = nextCallId.current++;
+    setCalls(current => [...current, { id, ...emptyCall }]);
+  }
   function selectAccount(id: string) {
     setAccountId(id);
-    setTarget(""); setValue("0"); setData("0x"); setManualPermission(undefined);
+    setCalls([{ id: 0, ...emptyCall }]); setManualPermission(undefined);
     setSponsor(false); setCopyError("");
     accounts.execute.reset(); accounts.retry.reset(); accounts.refresh.reset();
   }
@@ -138,7 +167,7 @@ export function AccountsPanel({ scope, identity, snapshot }: {
             <>
               <div className="builder-heading">
                 <div><span className="eyebrow">Selected account</span><h3>Transaction builder</h3></div>
-                <span className="network-tag">{config.localDemo ? "Local network" : `Chain ${config.executionChainId}`}</span>
+                <span className="network-tag">{executionChain.name}</span>
               </div>
               <div className="builder-account-address">
                 <code>{record.aaAddress}</code>
@@ -168,14 +197,29 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                 {!leaves.length && snapshot && <div role="alert" className="notice">
                   {witnesses.unsupportedReasons.join(" ") || <>Register an active signer in <a href="/settings">Settings</a> to send transactions.</>}
                 </div>}
-                {!!pending.length && <div role="status" className="notice">This account has a pending transaction. Resolve it below before sending another.</div>}
-                <div className="transaction-fields">
-                  <label>Destination address<Input value={target} placeholder="0x…" spellCheck={false} disabled={busy} onChange={e => setTarget(e.target.value)} /></label>
-                  <label>Amount <span className="amount-input"><Input aria-label="Amount in ETH" value={value} inputMode="decimal" disabled={busy} onChange={e => setValue(e.target.value)} /><span>ETH</span></span></label>
+                {!!pending.length && <div role="status" className="notice">This account has a pending transaction.{!busy && " Resolve it below before sending another."}</div>}
+                <div className="transaction-calls">
+                  {calls.map((call, index) => (
+                    <fieldset key={call.id} aria-label={batch ? `Call ${index + 1}` : "Transaction call"} className={`transaction-call${batch ? " batch-call" : ""}`} disabled={busy}>
+                      {batch && <div className="transaction-call-heading">
+                        <h4>Call {index + 1}</h4>
+                        <Button type="button" variant="outline" size="sm" aria-label={`Remove call ${index + 1}`} onClick={() => setCalls(current => current.length > 1 ? current.filter(item => item.id !== call.id) : current)}>Remove</Button>
+                      </div>}
+                      <div className="transaction-fields">
+                        <label>Destination address<Input value={call.target} placeholder="0x…" spellCheck={false} onChange={e => updateCall(call.id, "target", e.target.value)} /></label>
+                        <label>Amount <span className="amount-input"><Input aria-label="Amount in ETH" value={call.amount} inputMode="decimal" onChange={e => updateCall(call.id, "amount", e.target.value)} /><span>ETH</span></span></label>
+                      </div>
+                      <label>Calldata<textarea className="calldata-input" value={call.data} rows={4} spellCheck={false} onChange={e => updateCall(call.id, "data", e.target.value)} /></label>
+                    </fieldset>
+                  ))}
+                  <p className="field-help">Use 0x for a transfer, or paste encoded calldata to call a contract.</p>
+                  <div className="row">
+                    <Button type="button" variant="outline" size="sm" disabled={busy} onClick={addCall}><Plus size={15} aria-hidden="true" /> Add call</Button>
+                    {batch && <p className="field-help">Calls run in order. If one fails, the batch reverts.</p>}
+                  </div>
                 </div>
-                <label>Calldata<textarea className="calldata-input" value={data} rows={4} spellCheck={false} disabled={busy} onChange={e => setData(e.target.value)} /></label>
-                <p className="field-help">Use 0x for a transfer, or paste encoded calldata to call a contract.</p>
                 {leaf && !validPermission && <p className="field-help signer-help">{permissionHash === 0n && !leaf.keystore.signer.is_owner ? "This signer has no execution permission." : "Enter this signer’s registered permission under Permissions & gas options."}</p>}
+                {!permissionMatchesCall && <p role="alert" className="field-help signer-help">This signer’s permission doesn’t match the {batch ? "batch" : "transaction"} calldata.</p>}
                 <details className="transaction-options">
                   <summary>Permissions &amp; gas options</summary>
                   <div className="transaction-options-content">
@@ -188,17 +232,26 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                 <div className="builder-submit">
                   <p>Approve one signature after gas estimation. Then the app generates your transaction proof.</p>
                   <Button disabled={!valid || busy || !snapshot || !!pending.length} onClick={() => {
-                    if (leaf) { setStageAccountId(record.id); accounts.execute.mutate({ record, leaf, target: target as Address, value: parseEther(value), data: data as Hex, permission: permission as Hex, sponsor, authMode: method }); }
-                  }}>{busy ? "Preparing transaction…" : "Prove & send"}<ArrowUpRight size={16} aria-hidden="true" /></Button>
+                    if (leaf && execution) { setStageAccountId(record.id); accounts.execute.mutate({ record, leaf, ...execution, permission: permission as Hex, sponsor, authMode: method }); }
+                  }}>{busy ? "Preparing transaction…" : batch ? "Prove & send batch" : "Prove & send"}<ArrowUpRight size={16} aria-hidden="true" /></Button>
                 </div>
-                {accounts.stage && stageAccountId === record.id && <div role="status" className="transaction-status">{accounts.stage}</div>}
+                {accounts.stage && stageAccountId === record.id && <div role="status" className="transaction-status">
+                  {typeof accounts.stage === "string" ? accounts.stage : <>
+                    Operation confirmed. {explorer
+                      ? <a href={`${explorer}/tx/${accounts.stage.transactionHash}`} target="_blank" rel="noreferrer">{accounts.stage.transactionHash}</a>
+                      : <code>{accounts.stage.transactionHash}</code>}
+                  </>}
+                </div>}
                 {pending.map(p => <div key={`${p.userOpHash}:${p.signatureHash}`} className="notice pending-transaction">
                   <strong>Pending transaction</strong><div className="mono">{p.userOpHash}</div>
-                  <div className="row"><Button variant="outline" disabled={busy} onClick={() => { setStageAccountId(record.id); accounts.retry.mutate(p); }}>Check / retry</Button>
-                    <Button variant="outline" disabled={busy || !leaf || !canSign || !validPermission} onClick={() => {
-                      if (leaf) { setStageAccountId(record.id); accounts.refresh.mutate({ pending: p, leaf, sponsor, permission: permission as Hex, authMode: method }); }
-                    }}>Refresh proof</Button></div>
-                  <p>A refreshed proof keeps the same transaction and nonce. Only one attempt can execute.</p>
+                  {!busy && <>
+                    <div className="row"><Button variant="outline" onClick={() => { setStageAccountId(record.id); accounts.retry.mutate(p); }}>Check / retry</Button>
+                      {leaf && canSign && validPermission && <Button variant="outline" onClick={() => {
+                        setStageAccountId(record.id);
+                        accounts.refresh.mutate({ pending: p, leaf, sponsor, permission: permission as Hex, authMode: method });
+                      }}>Refresh proof</Button>}</div>
+                    {leaf && canSign && validPermission && <p>A refreshed proof keeps the same transaction and nonce. Only one attempt can execute.</p>}
+                  </>}
                 </div>)}
               </div>
             </>
