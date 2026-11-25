@@ -369,6 +369,9 @@ export async function buildRegistryChangeInputs(
   if (nonce === 0n && previous)
     throw new Error("Updates require a previous nonce");
   const keystore = makeKeystore(identity, signer);
+  if (nonce === 0n && identity.generatedWallet &&
+    (!signer.isOwner || signer.ecdsaEnabled || !isPasskeySigner(keystore.signer)))
+    throw new Error("Register a passkey as the first owner of a browser-created account");
   const account = accountAddress(keystore);
   if (
     snapshot.state.findNullifier(

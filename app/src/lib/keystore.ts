@@ -24,6 +24,7 @@ export type KeystoreIdentity = {
   ethAddress: Address;
   nullifyingSecret: string;
   accountAddress: string;
+  generatedWallet?: true;
 };
 export type Keystore = {
   eth_address: string;
@@ -134,6 +135,8 @@ export function makeKeystore(
   assertIdentity(identity);
   if (!isAddress(signer.address, { strict: false }))
     throw new Error("Invalid signer Ethereum address");
+  if (identity.generatedWallet && BigInt(signer.address) === BigInt(identity.ethAddress))
+    throw new Error("The browser-created wallet is reserved for account setup. Choose a different signer.");
   const keystore = {
     eth_address: identity.ethAddress,
     nullifying_public_key: hash([identity.nullifyingSecret]).toString(),

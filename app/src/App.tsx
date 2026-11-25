@@ -3,7 +3,7 @@ import { ConnectKitButton } from "connectkit";
 import { ArrowUpRight, Check, Copy, LayoutDashboard, Settings, ShieldCheck } from "lucide-react";
 import { toHex } from "viem";
 import { config, missingConfig } from "./lib/config";
-import { localIdentities } from "./lib/storage";
+import { localIdentities, readRecovery } from "./lib/storage";
 import type { KeystoreIdentity } from "./lib/keystore";
 import { useRegistry } from "./hooks/useRegistry";
 import { errorText } from "./lib/errors";
@@ -11,6 +11,7 @@ import { LocalDemo } from "./components/LocalDemo";
 import { IdentityPanel } from "./components/identity-panel";
 import { RegistryPanel } from "./components/registry-panel";
 import { AccountsPanel } from "./components/accounts-panel";
+import { Button } from "./components/button";
 import "./App.css";
 
 type Page = "accounts" | "settings";
@@ -32,6 +33,11 @@ export default function App() {
   const registry = useRegistry(scope);
   const scopeKey = scope ? `${scope.chainId}:${scope.registry.toLowerCase()}:${scope.wallet.toLowerCase()}` : "";
   const accountAddress = identity ? toHex(BigInt(identity.accountAddress), { size: 32 }) : "";
+  const recovery = scope ? readRecovery(scope) : undefined;
+  const needsFirstSigner = registry.data?.initialNonceUsed === false;
+  const checkingSetup = !!recovery && !registry.data && recovery.leaves.length === 0;
+  const onboarding = !identity || needsFirstSigner || checkingSetup;
+  const title = onboarding ? "Set up your keystore" : page === "settings" ? "Settings" : "Your accounts";
 
   useEffect(() => {
     const onPopState = () => setPage(currentPage());
@@ -39,8 +45,8 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
   useEffect(() => {
-    document.title = `${page === "settings" ? "Settings" : "Accounts"} · Keystore`;
-  }, [page]);
+    document.title = `${title} · Keystore`;
+  }, [title]);
 
   function navigate(event: MouseEvent<HTMLAnchorElement>, destination: Page) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -71,8 +77,9 @@ export default function App() {
       <main>
         <div className="intro page-intro">
           <div>
-            <h1>{page === "settings" ? "Settings" : "Your accounts"}</h1>
-            <p>{page === "settings"
+            <h1>{title}</h1>
+            <p>{onboarding ? "Set up an identity wallet and a signer to start using stealth accounts."
+              : page === "settings"
               ? "Manage the signers and permissions in your keystore."
               : "Your keystore, your stealth accounts. Manage balances and send transactions."}</p>
           </div>
@@ -82,8 +89,18 @@ export default function App() {
           Setup required: {missingConfig.join(", ")}. Configure the app environment with verified deployment values.
         </div>}
 
+        {checkingSetup && (registry.error
+          ? <div role="alert" className="panel stack"><p>{errorText(registry.error)}</p><div><Button variant="outline" onClick={() => void registry.refetch()} disabled={registry.isFetching}>Retry registry check</Button></div></div>
+          : <p role="status" className="panel">Checking signer registration…</p>)}
+
+        {scope && identity && <div hidden={checkingSetup || (page !== "settings" && !needsFirstSigner)}>
+          <RegistryPanel key={scopeKey} scope={scope} identity={identity} registry={registry} />
+        </div>}
+
         <section hidden={page !== "accounts"} aria-label="Accounts page">
-          {identity && scope ? <>
+          {identity && scope && (!onboarding || !!recovery?.accounts.length) && <>
+            {registry.change.isSuccess && !registry.change.variables?.owner && registry.change.variables?.identity.ethAddress === identity.ethAddress &&
+              <div className="notice setup-notice" role="status">Your first signer is registered. You can create a stealth account below.</div>}
             <section className="panel account-overview" aria-label="Keystore account">
               <div className="overview-title"><span className="overview-icon"><ShieldCheck size={22} aria-hidden="true" /></span>
                 <div><h2>Account address</h2></div>
@@ -98,24 +115,15 @@ export default function App() {
               <div className="overview-wallet"><span>Identity wallet</span><code>{identity.ethAddress}</code></div>
               {copyError && <p role="alert">{copyError}</p>}
             </section>
-            {registry.data?.initialNonceUsed === false && <div className="notice setup-notice">
-              Register your first signer in <a href="/settings" onClick={event => navigate(event, "settings")}>Settings</a> to authorize stealth account transactions.
-            </div>}
             {registry.error && <div role="alert" className="notice">{errorText(registry.error)}</div>}
             <AccountsPanel key={scopeKey} scope={scope} identity={identity} snapshot={registry.data?.snapshot} />
-          </> : <section className="panel onboarding-empty">
-            <div className="empty-emblem"><img src="/keystore.svg" alt="" /></div>
-            <div className="onboarding-content"><h2>Open your keystore</h2>
-            <p>Connect your wallet, then recover your identity or import a recovery file in Settings to see your accounts.</p>
-            <a className="button" href="/settings" onClick={event => navigate(event, "settings")}>Open Settings <ArrowUpRight size={16} aria-hidden="true" /></a></div>
-          </section>}
+          </>}
         </section>
 
-        <section hidden={page !== "settings"} aria-label="Settings page">
-          {scope && identity && <RegistryPanel key={scopeKey} scope={scope} identity={identity} registry={registry} />}
-          <IdentityPanel identity={identity} onIdentityChange={value => { setIdentity(value); setCopied(false); setCopyError(""); }} disabled={registry.change.isPending} />
-          {config.localDemo && <details className="panel utility-panel"><summary>Local test network &amp; faucet</summary><LocalDemo /></details>}
-        </section>
+        <div hidden={page !== "settings" && !onboarding}>
+          <IdentityPanel identity={identity} onIdentityChange={value => { setIdentity(value); setCopied(false); setCopyError(""); }} disabled={registry.change.isPending || registry.resolve.isPending} />
+        </div>
+        {config.localDemo && <details hidden={page !== "settings"} className="panel utility-panel"><summary>Local test network &amp; faucet</summary><LocalDemo /></details>}
       </main>
       <footer><span>Keystore <span className="footer-divider">/</span> EEZ</span><span>Browser-local recovery · Proofs created in your browser</span></footer>
     </div>

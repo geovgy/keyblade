@@ -31,6 +31,7 @@ import {
   type RegistryChangeOptions,
   type RegistrySnapshot,
 } from "../src/lib/registry";
+import { PASSKEY_VK_HASH } from "../src/lib/passkey";
 
 const registryCircuit = registryArtifact as CompiledCircuit;
 const authorizationCircuit = authorizationArtifact as CompiledCircuit;
@@ -119,6 +120,21 @@ async function executeRegistry(built: Built) {
     ].map((key) => BigInt(output[key])),
   ).toEqual(built.expectedPublicInputs.slice(3));
 }
+
+test("a browser-created identity authorizes bootstrap with its wallet and registers a passkey owner", async () => {
+  const options = { snapshot: snapshot(), identity: { ...identity, generatedWallet: true as const }, nonce: 0n, signTypedData };
+  await expect(buildRegistryChangeInputs({ ...options, signer: signer() }, registryCircuit))
+    .rejects.toThrow("reserved for account setup");
+  await expect(buildRegistryChangeInputs({ ...options, signer: signer(other.address) }, registryCircuit))
+    .rejects.toThrow("Register a passkey as the first owner");
+  const built = await buildRegistryChangeInputs({
+    ...options,
+    signer: { ...signer(other.address), ecdsaEnabled: false, authProofVkHash: PASSKEY_VK_HASH },
+  }, registryCircuit);
+  expect(built.keystore.signer.address).toBe(other.address);
+  expect(built.inputs.signature).toEqual(expect.objectContaining({ _is_some: true }));
+  await executeRegistry(built);
+});
 
 test("app builders execute genuine Noir bootstrap, add, update, delete, and authorization witnesses", async () => {
   const s = snapshot(),

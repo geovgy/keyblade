@@ -1,6 +1,7 @@
 import { confirmedRegistryLeaf, savedReplacement } from "./registryRecovery";
 import { useMemo, useState, useEffect } from "react";
 import { createPublicClient, encodeFunctionData, http, TransactionReceiptNotFoundError, type Address } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useWalletClient, useSwitchChain } from "wagmi";
 import { config } from "../lib/config";
@@ -23,7 +24,9 @@ import {
 } from "../lib/keystore";
 import {
   appendConfirmedLeaf,
+  discardSetupWalletKey,
   readRecovery,
+  readSetupWalletKey,
   saveRecovery,
   savePendingWrite,
   type RecoveryScope,
@@ -105,10 +108,12 @@ export function useRegistry(scope?: RecoveryScope) {
             blockNumber: snapshot.blockNumber,
           })
         : undefined;
+      const initialNonceUsed = nonceUsed ? nonceUsed[1] !== 0n : undefined;
+      if (initialNonceUsed && recovery.identity?.generatedWallet) discardSetupWalletKey(scope);
       return {
         snapshot,
         recovery,
-        initialNonceUsed: nonceUsed ? nonceUsed[1] !== 0n : undefined,
+        initialNonceUsed,
       };
     },
     refetchOnWindowFocus: false,
@@ -126,15 +131,19 @@ export function useRegistry(scope?: RecoveryScope) {
         throw new Error("Configure registry and recover identity");
       if ((await client.getChainId()) !== scope.chainId)
         throw new Error("RollupX RPC chain mismatch");
+      const setupKey = !input.owner && input.identity.generatedWallet ? readSetupWalletKey(scope) : undefined;
+      const setupAccount = setupKey ? privateKeyToAccount(setupKey) : undefined;
+      if (setupAccount && setupAccount.address.toLowerCase() !== scope.wallet.toLowerCase())
+        throw new Error("The saved setup key does not match this identity wallet");
       if (input.passkey) {
         if (!input.owner || !credentialForSigner([input.passkey], input.owner.keystore.signer, window.location.hostname))
           throw new Error("Passkey does not match the selected owner");
-      } else if (!wallet || (
+      } else if (!setupAccount && (!wallet || (
         input.owner
           ? BigInt(input.owner.keystore.signer.address) !==
             BigInt(wallet.account.address)
           : wallet.account.address.toLowerCase() !== scope.wallet.toLowerCase()
-      ))
+      )))
         throw new Error("Connect the selected active owner wallet");
       const relayResponse = await fetch("/api/registry");
       const relay = await relayResponse.json();
@@ -143,7 +152,7 @@ export function useRegistry(scope?: RecoveryScope) {
       if (relay.chainId !== scope.chainId ||
           relay.registry?.toLowerCase() !== scope.registry.toLowerCase())
         throw new Error("App and registry submission server configuration differ");
-      if (!input.passkey) {
+      if (!input.passkey && !setupAccount) {
         setPhase("Switching wallet network…");
         await switchChainAsync({ chainId: scope.chainId });
       }
@@ -165,6 +174,7 @@ export function useRegistry(scope?: RecoveryScope) {
         nonce: nextNonce(recovery.leaves),
         onProgress: setPhase,
         ...(input.passkey ? { signAuthProof: (digest: `0x${string}`) => provePasskey(input.passkey!, digest, setPhase) } : { signTypedData: async (data: ReturnType<typeof configTypedData>) => {
+          if (setupAccount) return setupAccount.signTypedData(data);
           setPhase("Approve signer configuration in your wallet…");
           return wallet!.signTypedData({ ...data, account: wallet!.account });
         } }),

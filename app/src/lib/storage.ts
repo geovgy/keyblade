@@ -1,4 +1,4 @@
-import { isAddress } from "viem";
+import { isAddress, type Hex } from "viem";
 import {
   accountAddress,
   hash,
@@ -37,6 +37,19 @@ export type RecoveryData = {
 };
 const key = (scope: RecoveryScope) =>
   `eez:recovery:1:${scope.chainId}:${scope.registry.toLowerCase()}:${scope.wallet.toLowerCase()}`;
+const setupWalletKey = (scope: RecoveryScope) => `eez:setup-wallet:${key(scope)}`;
+
+export function saveSetupWalletKey(scope: RecoveryScope, privateKey: Hex) {
+  sessionStorage.setItem(setupWalletKey(scope), privateKey);
+}
+export function readSetupWalletKey(scope: RecoveryScope): Hex | undefined {
+  const privateKey = globalThis.sessionStorage?.getItem(setupWalletKey(scope));
+  return privateKey && /^0x[0-9a-f]{64}$/.test(privateKey) ? privateKey as Hex : undefined;
+}
+export function discardSetupWalletKey(scope: RecoveryScope) {
+  globalThis.sessionStorage?.removeItem(setupWalletKey(scope));
+}
+
 const scalar = (value: unknown): value is string =>
   typeof value === "string" && /^\d+$/.test(value) && BigInt(value) < FIELD;
 function validLeaf(record: KeystoreLeafRecord): boolean {
@@ -97,6 +110,7 @@ export function parseRecovery(raw: string, scope: RecoveryScope): RecoveryData {
       data.identity &&
       (!isAddress(data.identity.ethAddress) ||
         data.identity.ethAddress.toLowerCase() !== scope.wallet.toLowerCase() ||
+        (data.identity.generatedWallet !== undefined && data.identity.generatedWallet !== true) ||
         !scalar(data.identity.nullifyingSecret) ||
         hash([
           data.identity.ethAddress,
@@ -184,6 +198,7 @@ export function appendConfirmedLeaf(
   if (pendingId) data.pending = data.pending.filter((p) => p.id !== pendingId);
   if (pendingId) data.drafts = data.drafts.filter((p) => p.id !== pendingId);
   saveRecovery(data);
+  if (leaf.nonce === "0" && data.identity?.generatedWallet) discardSetupWalletKey(scope);
 }
 export function savePendingWrite(scope: RecoveryScope, pending: PendingWrite) {
   const data = readRecovery(scope);
@@ -283,7 +298,7 @@ export function importRecovery(data: RecoveryData) {
   );
   saveRecovery({
     ...data,
-    identity: data.identity ?? current.identity,
+    identity: current.identity?.generatedWallet ? current.identity : data.identity ?? current.identity,
     leaves: [...leaves.values()],
     pending: [...pending.values()].filter(
       (p) =>

@@ -123,8 +123,8 @@ export function AccountsPanel({ scope, identity, snapshot }: {
           {!record ? (
             <div className="builder-empty">
               <span className="builder-empty-icon"><Wallet size={26} aria-hidden="true" /></span>
-              <h3>Your next transaction starts here</h3>
-              <p>Create a stealth account to open its transaction builder.</p>
+              <h3>Create your first stealth account</h3>
+              <p>Generate an address to receive funds and open its transaction builder.</p>
             </div>
           ) : (
             <>
