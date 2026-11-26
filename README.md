@@ -1,6 +1,12 @@
-# EEZ keystore accounts
+![Keyblade wordmark with the crossed-key logo](docs/keyblade-cover.png)
 
-The browser app manages keystore signers on RollupX and counterfactual AccountV08 accounts on an execution chain. The controlled ERC-4337 bundler submits UserOperations through the EEZ composer.
+**Keyblade is an anonymous cross-chain keystore built on EEZ letting you manage signing keys and permissions in private and use them to control stealth accounts.**
+
+This proof of concept targets EEZ’s RollupX devnet to keep UltraHonk zero-knowledge proof verification costs low. The keystore registry on RollupX verifies proofs for key rotations, and stealth accounts use an EEZ proxy on the execution chain to validate ERC-4337 UserOperation signatures. [EEZ walkthrough](https://docs.eez.io/eez-walkthrough) · [ERC-4337](https://eips.ethereum.org/EIPS/eip-4337)
+
+Signer registrations and updates use the same proof-based registry call. Both publish a commitment and nullifiers. The proof keeps the account address private and hides whether the write was a registration or an update.
+
+Signers can be keystore owners or have limited signing permissions scoped by account, chain, time window, and allowed calls. To authorize a UserOperation, a stealth account enforces those permissions and verifies a zero-knowledge proof that an active signer approved the operation. The proof keeps the signer’s address private and recursively verifies a spend auth proof as the signer's authorization, allowing any arbitrary auth method such as passkeys or other custom methods. Ethereum signatures via `ecrecover` are also accepted as a fallback when optionally enabled for that signer.
 
 - [App setup, recovery, and local checks](app/README.md)
 - [Bundler configuration](bundler/README.md)
