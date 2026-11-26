@@ -20,6 +20,7 @@ const relayer = privateKeyToAccount(relayKey).address;
 const txHash = `0x${"ab".repeat(32)}`;
 let rpcChainId = "0x7a69";
 let rejectProof = false;
+let gasEstimate = 1_048_576n;
 const backend = Bun.serve({
   port: 0,
   async fetch(request) {
@@ -38,7 +39,7 @@ const backend = Bun.serve({
         : body.method === "eth_getBlockByNumber"
           ? { number: "0x1", baseFeePerGas: "0x1", transactions: [], timestamp: "0x1" }
         : body.method === "eth_estimateGas"
-          ? "0x100000"
+          ? `0x${gasEstimate.toString(16)}`
         : body.method === "eth_getBalance"
           ? "0x0"
           : "0x1";
@@ -162,6 +163,24 @@ test("registry relay submits only setAccount to its configured registry using it
   });
   expect(await recoverTransactionAddress({ serializedTransaction })).toBe(relayer);
   expect(calls).not.toContain("eth_sendTransaction");
+});
+
+test("registry relay enforces the RollupX transaction gas cap after padding", async () => {
+  const previous = gasEstimate;
+  try {
+    gasEstimate = 13_981_014n;
+    const accepted = await post("/api/registry", { registry, data: registryData });
+    expect(accepted.status).toBe(200);
+    expect(parseTransaction(transactions.at(-1)!).gas).toBe(16_777_216n);
+
+    const before = transactions.length;
+    gasEstimate += 1n;
+    const rejected = await post("/api/registry", { registry, data: registryData });
+    expect(rejected.status).toBe(502);
+    expect(transactions.length).toBe(before);
+  } finally {
+    gasEstimate = previous;
+  }
 });
 
 test("registry relay rejects arbitrary calls, destinations and transaction overrides", async () => {

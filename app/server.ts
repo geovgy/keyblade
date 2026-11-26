@@ -12,6 +12,8 @@ const root = resolve(env.APP_DIST ?? "app/dist");
 const local = env.LOCAL_DEMO === "true";
 const registryAddress = env.REGISTRY_ADDRESS;
 const registryChainId = Number(env.REGISTRY_CHAIN_ID);
+// RollupX enforces the EIP-7825 per-transaction gas limit.
+const REGISTRY_GAS_CAP = 16_777_216n;
 const relayAccount = env.REGISTRY_RELAYER_PRIVATE_KEY
   ? privateKeyToAccount(env.REGISTRY_RELAYER_PRIVATE_KEY as Hex)
   : undefined;
@@ -154,7 +156,7 @@ export const server = Bun.serve({
           const transaction = { account: relayAccount!, to: relay.registry, data, value: 0n };
           const estimate = await relay.public.estimateGas(transaction);
           const gas = estimate + estimate / 5n;
-          if (estimate <= 0n || gas > 8_000_000n)
+          if (estimate <= 0n || gas > REGISTRY_GAS_CAP)
             throw new Error("Registry gas limit exceeded");
           return relay.wallet.sendTransaction({ ...transaction, gas });
         });
