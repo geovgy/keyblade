@@ -1,11 +1,12 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { getAddress, zeroHash, type Address } from "viem";
+import { getAddress, toHex, zeroAddress, zeroHash, type Address } from "viem";
 import { getUserOperationHash } from "viem/account-abstraction";
 import {
   createIdentity,
   hash,
   makeKeystore,
   registryLeaf,
+  updateNullifier,
 } from "../src/lib/keystore";
 import { serializePending, type Operation } from "../src/lib/aa";
 import {
@@ -14,17 +15,23 @@ import {
   importRecovery,
   localIdentities,
   parseRecovery,
+  readIdentitySelection,
   readRecovery,
   renameIdentity,
   renameStealthAccount,
   saveRecovery,
+  saveIdentitySelection,
+  savedSigners,
+  saveSignerRevocations,
   savePasskey,
   savePendingWrite,
   saveStealthAccount,
   type RecoveryScope,
 } from "../src/lib/storage";
 import { savedReplacement } from "../src/hooks/registryRecovery";
-import { registryQueryKey } from "../src/hooks/useRegistry";
+import { registryQueryKey } from "../src/hooks/registryQuery";
+import { canSaveRegistryHints } from "../src/lib/registry-sync";
+import { RegistryState } from "../src/lib/registry";
 import { passkeyFixture } from "../../circuits/test/passkey-fixture";
 import { passkeySignerAddress } from "../src/lib/passkey";
 import { encodeSignerPermission, signerPermissionHash } from "../src/lib/signer-permission";
@@ -140,6 +147,68 @@ function leaf(nonce: string, index: string, owner = true) {
     registryLeaf: String(registryLeaf(keystore)),
   };
 }
+test("replacement and revocation hide only the superseded records from the provisional signer list", () => {
+  const previous = leaf("0", "0", false);
+  const other = { ...leaf("1", "0", false), epoch: "1" };
+  const updated = { ...leaf("2", "1"), epoch: "1" };
+  const legacy = { ...fixture(), leaves: [previous, other] };
+  saveRecovery(legacy);
+  const update = (prior: ReturnType<typeof leaf>) => ({
+    previousTreeEpoch: BigInt(prior.epoch),
+    updateNullifier: updateNullifier(identity.nullifyingSecret, prior.leafIndex),
+  });
+
+  appendConfirmedLeaf(scope, updated, undefined, update(previous));
+  expect(savedSigners(readRecovery(scope))).toEqual([other, updated]);
+  const revoked = { ...leaf("3", "2", false), epoch: "1" };
+  revoked.keystore.signer.address = zeroAddress;
+  revoked.registryLeaf = String(registryLeaf(revoked.keystore));
+  appendConfirmedLeaf(scope, revoked, undefined, update(updated));
+
+  const exported = parseRecovery(JSON.stringify(readRecovery(scope)), scope);
+  expect(exported.leaves).toEqual([previous, other, updated, revoked]);
+  values.clear();
+  importRecovery(exported);
+  importRecovery(legacy);
+  expect(savedSigners(readRecovery(scope))).toEqual([other]);
+});
+
+test("verifying legacy history saves revoked hints for the next load and keeps the original records", () => {
+  const previous = leaf("0", "0", false);
+  const updated = leaf("1", "1");
+  const legacy = { ...fixture(), leaves: [previous, updated] };
+  saveRecovery(legacy);
+  saveSignerRevocations(legacy, { active: [updated], revoked: [previous] });
+  const saved = readRecovery(scope);
+  expect(savedSigners(saved)).toEqual([updated]);
+  expect(saved.leaves).toEqual(legacy.leaves);
+});
+
+test("a signer verified active after a reorg loses its saved revocation hint", () => {
+  const restored = leaf("0", "0", false);
+  const stillRevoked = leaf("1", "1", false);
+  const legacy = { ...fixture(), leaves: [restored, stillRevoked] };
+  saveRecovery(legacy);
+  saveSignerRevocations(legacy, { active: [], revoked: [restored, stillRevoked] });
+  const beforeReorg = readRecovery(scope);
+  expect(savedSigners(beforeReorg)).toEqual([]);
+
+  const restoredHead = {
+    address: registry, chainId: scope.chainId, blockNumber: 2n, blockHash: toHex(2n, { size: 32 }),
+    currentEpoch: 0n, state: new RegistryState(),
+  };
+  const checkpointKey = `eez:registry:1:${scope.chainId}:${registry.toLowerCase()}:0`;
+  values.set(checkpointKey, JSON.stringify({ blockNumber: "3", blockHash: toHex(3n, { size: 32 }) }));
+  saveSignerRevocations(beforeReorg, { active: [restored], revoked: [] }, () => canSaveRegistryHints(restoredHead, 0n));
+  expect(savedSigners(readRecovery(scope))).toEqual([]);
+
+  values.set(checkpointKey, JSON.stringify({ blockNumber: "2", blockHash: restoredHead.blockHash }));
+  saveSignerRevocations(beforeReorg, { active: [restored], revoked: [] }, () => canSaveRegistryHints(restoredHead, 0n));
+  const exported = parseRecovery(JSON.stringify(readRecovery(scope)), scope);
+  expect(savedSigners(exported)).toEqual([restored]);
+  expect(exported.leaves).toEqual(legacy.leaves);
+  expect(exported.revokedLeaves).toHaveLength(1);
+});
 test("permission details survive confirmation and an older recovery import", () => {
   const permission = encodeSignerPermission({ account: wallet, startTime: "", endTime: "", callData: "0x" });
   const record = leaf("1", "1", false);
@@ -203,6 +272,7 @@ test("scope casing shares storage and normalized registry query identity", () =>
   );
   expect(localIdentities(42, registry.toLowerCase())).toHaveLength(1);
   expect(registryQueryKey(scope)).toEqual(registryQueryKey(lower));
+  expect(registryQueryKey(scope)).toEqual(registryQueryKey({ ...lower, wallet: registry } as RecoveryScope));
   const backup = {
     ...fixture(),
     scope: lower,
@@ -210,6 +280,41 @@ test("scope casing shares storage and normalized registry query identity", () =>
   };
   importRecovery(backup);
   expect(values.size).toBe(1);
+});
+test("identity selection restores the last explicit choice and keeps each tab's selection", () => {
+  const originalSession = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  const tabs = [new Map<string, string>(), new Map<string, string>()];
+  const openTab = (index: number) => Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => tabs[index].get(key) ?? null,
+      setItem: (key: string, value: string) => { tabs[index].set(key, value); },
+    },
+  });
+  try {
+    openTab(0);
+    const secondScope = { ...scope, wallet: registry };
+    const second = createIdentity(registry, `0x${"02".repeat(64)}1b`);
+    saveRecovery(fixture());
+    saveRecovery({ ...emptyRecovery(secondScope), identity: second });
+    expect(readIdentitySelection(scope)).toBeUndefined();
+    saveIdentitySelection(scope, second.ethAddress);
+    expect(readIdentitySelection(scope)).toEqual(second);
+    expect(readIdentitySelection({ ...scope, chainId: scope.chainId + 1 })).toBeUndefined();
+
+    openTab(1);
+    expect(readIdentitySelection(scope)).toEqual(second);
+    saveIdentitySelection(scope, wallet);
+    expect(readIdentitySelection(scope)).toEqual(identity);
+
+    openTab(0);
+    expect(readIdentitySelection(scope)).toEqual(second);
+    saveIdentitySelection(scope, undefined);
+    expect(readIdentitySelection(scope)).toBeUndefined();
+  } finally {
+    if (originalSession) Object.defineProperty(globalThis, "sessionStorage", originalSession);
+    else Reflect.deleteProperty(globalThis, "sessionStorage");
+  }
 });
 test("different identity, scope and conflicting confirmed leaves cannot replace good history", () => {
   const current = fixture();

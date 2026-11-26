@@ -50,6 +50,7 @@ import {
   FIELD,
   type KeystoreLeafRecord,
 } from "../src/lib/keystore";
+import { errorText } from "../src/lib/errors";
 
 const address = (n: number) =>
   `0x${n.toString(16).padStart(40, "0")}` as Address;
@@ -146,6 +147,7 @@ function fixture(configOverrides: Partial<AAServiceConfig> = {}) {
     receiptSuccess: true,
     receiptMissing: false,
     failSend: false,
+    rejectComposerFee: false,
     failEstimate: false,
     failComposerQuote: false,
     composerFees: { maxFeePerGas: "0xc8", maxPriorityFeePerGas: "0x32" },
@@ -368,6 +370,10 @@ function fixture(configOverrides: Partial<AAServiceConfig> = {}) {
             expect(params[1]).toBe(ENTRY_POINT);
             const operation = params[0] as RpcOperation;
             sent.push(structuredClone(operation));
+            if (state.rejectComposerFee) return Response.json({
+              jsonrpc: "2.0", id: rpc.id,
+              error: { code: -32003, message: "Composer declined fee", data: { code: "l1_tip_underfunded" } },
+            });
             if (state.failSend)
               return error(
                 "Submission outcome unknown; retry identical operation",
@@ -1153,6 +1159,22 @@ test("composer fee increases are quoted with the dummy proof before the sole aut
   expect(receipt.userOpHash).toBe(signed[0].userOpHash);
   expect(f.sent[0].signature).toBe(prepared.operation.signature);
   expect(f.sent[0].signature).not.toBe(quoted.signature);
+  expect(signed).toHaveLength(1);
+});
+
+test("composer fee rejection retains the signed operation and displays the correct retry actions", async () => {
+  const f = fixture({ composerFeeQuotes: true });
+  const { input, signed } = request(f, await record(f));
+  const prepared = await f.service.prepare(input);
+  const persist = (pending: PendingOperation) => { saved = pending; return Promise.resolve(); };
+  let saved: PendingOperation | undefined;
+  f.state.rejectComposerFee = true;
+  const rejected = await f.service.send(prepared, persist).catch(errorText);
+  expect(rejected).toBe("EEZ Composer declined the signed priority fee. Use Check / retry to keep the same fees, or Refresh proof for a new quote.");
+  expect(saved).toBeDefined();
+  f.state.rejectComposerFee = false;
+  await f.service.send(restorePending(saved!, CHAIN.id, ENTRY_POINT), persist);
+  expect(f.sent[1]).toEqual(f.sent[0]);
   expect(signed).toHaveLength(1);
 });
 

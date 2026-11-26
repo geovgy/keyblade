@@ -8,7 +8,7 @@ export function confirmedRegistryLeaf(
   identity: KeystoreIdentity,
   pending: PendingWrite,
   receipt: Pick<TransactionReceipt, "status" | "logs" | "transactionHash">,
-): KeystoreLeafRecord {
+) {
   if (receipt.status !== "success") throw new Error("Registry transaction reverted");
   if (pending.txHash && pending.txHash.toLowerCase() !== receipt.transactionHash.toLowerCase())
     throw new Error("Receipt transaction hash does not match pending write");
@@ -19,8 +19,12 @@ export function confirmedRegistryLeaf(
     event.args.nonceNullifier === expected,
   );
   if (!event) throw new Error("Registry event missing; pending recovery retained");
-  return { ...pending.record, epoch: String(event.args.epoch), leafIndex: String(event.args.registryIndex), txHash: receipt.transactionHash };
+  return {
+    record: { ...pending.record, epoch: String(event.args.epoch), leafIndex: String(event.args.registryIndex), txHash: receipt.transactionHash },
+    update: event.args,
+  };
 }
+
 export function savedReplacement(
   pending: PendingWrite,
   leaves: KeystoreLeafRecord[],

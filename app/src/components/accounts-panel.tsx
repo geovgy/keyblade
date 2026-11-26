@@ -7,15 +7,14 @@ import { formatEther, formatGwei, isAddress, maxUint256, parseEther, toHex, type
 import { config } from "../lib/config";
 import { executionChain } from "../lib/wallet";
 import { accountExecutionData, type AccountExecution } from "../lib/aa";
-import type { KeystoreIdentity } from "../lib/keystore";
-import type { RecoveryScope } from "../lib/storage";
+import type { KeystoreIdentity, KeystoreLeafRecord } from "../lib/keystore";
+import type { RecoveryData, RecoveryScope } from "../lib/storage";
 import type { RegistrySnapshot } from "../lib/registry";
-import { readRecovery } from "../lib/storage";
 import { credentialForSigner, isPasskeySigner } from "../lib/passkey";
-import { decodeSignerPermission, matchesPermissionCalldata, signerPermissionHash } from "../lib/signer-permission";
+import { decodeSignerPermission, matchesPermissionCalldata } from "../lib/signer-permission";
 import { stealthAccountName } from "../lib/stealth-accounts";
 import { DEFAULT_VERIFICATION_GAS_FLOOR, gasInputPatterns, parseGasOverrides, userOperationGasFields, type GasInputs, type GasOverrides } from "../lib/user-operation-gas";
-import { inspectWitnesses } from "../hooks/witnesses";
+import type { CheckedSigners } from "../hooks/useSignerStatus";
 import { useAccounts } from "../hooks/useAccounts";
 import { useAccountBalances } from "../hooks/useAccountBalances";
 import { Button } from "./button";
@@ -25,6 +24,8 @@ import { NicknameEditor } from "./nickname-editor";
 
 const shortAddress = (address: string) => `${address.slice(0, 8)}…${address.slice(-6)}`;
 const signerAddress = (address: string) => toHex(BigInt(address), { size: 20 });
+const supportsSigning = ({ keystore: { signer } }: KeystoreLeafRecord) =>
+  BigInt(signer.address) !== 0n && (signer.ecdsa_enabled || isPasskeySigner(signer));
 const validBytes = (value: string) => /^0x([\da-f]{2})*$/i.test(value);
 const emptyCall = { target: "", amount: "0", data: "0x" };
 const verificationGasFloor = config.verificationGasFloor ?? DEFAULT_VERIFICATION_GAS_FLOOR;
@@ -44,12 +45,16 @@ function buildExecution(fields: CallFields[]): AccountExecution | undefined {
   }
 }
 
-export function AccountsPanel({ scope, identity, snapshot }: {
+export function AccountsPanel({ scope, identity, recovery, snapshot, signers, checkedSigners, statusUnavailable }: {
   scope: RecoveryScope;
   identity: KeystoreIdentity;
+  recovery: RecoveryData;
   snapshot?: RegistrySnapshot;
+  signers: KeystoreLeafRecord[];
+  checkedSigners: CheckedSigners | undefined;
+  statusUnavailable: boolean;
 }) {
-  const accounts = useAccounts(scope, identity, snapshot);
+  const accounts = useAccounts(scope, identity, recovery, snapshot);
   const balances = useAccountBalances(accounts.accounts);
   const { address: connected } = useAccount();
   const [accountId, setAccountId] = useState("");
@@ -86,28 +91,24 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   };
   const selectedIndex = accounts.accounts.findIndex(account => account.id === record?.id);
   const selectedBalance = balances[selectedIndex];
-  const recovery = readRecovery(scope);
-  const witnesses = inspectWitnesses(
-    snapshot,
-    recovery.leaves.filter(l => l.keystore.signer.ecdsa_enabled || isPasskeySigner(l.keystore.signer)),
-    identity.nullifyingSecret,
-  );
-  const leaves = witnesses.usable;
+  const leaves = signers.filter(supportsSigning);
+  const statusLabel = statusUnavailable ? "Status unavailable" : "Checking status";
   const leaf = leaves.find(l => `${l.epoch}:${l.leafIndex}` === leafId) ??
     leaves.find(l => connected && BigInt(l.keystore.signer.address) === BigInt(connected)) ?? leaves[0];
   const selectedLeafId = leaf ? `${leaf.epoch}:${leaf.leafIndex}` : "";
   const permissionHash = leaf ? BigInt(leaf.keystore.signer.permission_hash) : 0n;
-  const permission = recovery.permissions?.[String(permissionHash)] ?? "0x";
-  const validPermission = !!leaf && (leaf.keystore.signer.is_owner || permission !== "0x") && validBytes(permission) &&
-    signerPermissionHash(permission) === permissionHash;
+  const savedPermission = recovery.permissions?.[String(permissionHash)];
+  const permission = savedPermission ?? "0x";
+  const validPermission = !!leaf && (savedPermission !== undefined || (leaf.keystore.signer.is_owner && permissionHash === 0n));
   const pending = record ? accounts.pending.filter(p =>
     p.operation.sender.toLowerCase() === record.aaAddress.toLowerCase()) : [];
   const busy = accounts.execute.isPending || accounts.retry.isPending || accounts.refresh.isPending;
   const explorer = executionChain.blockExplorers?.default.url;
   const matchingWallet = !!leaf && !!connected && BigInt(leaf.keystore.signer.address) === BigInt(connected);
-  const method = authMode || (leaf?.keystore.signer.ecdsa_enabled ? "ecdsa" : "passkey");
+  const supportsBothMethods = !!leaf?.keystore.signer.ecdsa_enabled && isPasskeySigner(leaf.keystore.signer);
+  const method = (supportsBothMethods && authMode) || (leaf?.keystore.signer.ecdsa_enabled ? "ecdsa" : "passkey");
   const credential = leaf ? credentialForSigner(recovery.passkeys, leaf.keystore.signer, window.location.hostname) : undefined;
-  const canSign = method === "passkey" ? !!credential : matchingWallet && !!leaf?.keystore.signer.ecdsa_enabled;
+  const canSign = !!checkedSigners && (method === "passkey" ? !!credential : matchingWallet && !!leaf?.keystore.signer.ecdsa_enabled);
   const preload = accounts.preload;
   const canPreload = !!record && canSign;
   useEffect(() => {
@@ -231,18 +232,18 @@ export function AccountsPanel({ scope, identity, snapshot }: {
               <div className="builder-form">
                 <label>
                   <span className="field-label"><ShieldCheck size={15} aria-hidden="true" />Registered signer
-                    <span className="field-label-note">{leaves.length} active</span></span>
+                    <span className="field-label-note" role="status">{checkedSigners ? `${leaves.length} active` : statusLabel}</span></span>
                   <select value={selectedLeafId} onChange={event => { setLeafId(event.target.value); setAuthMode(""); }} disabled={busy || !leaves.length}>
-                    {!leaves.length && <option value="">{snapshot ? "No active signer available" : "Loading signers…"}</option>}
+                    {!leaves.length && <option value="">{checkedSigners ? "No active signer available" : "No saved signer"}</option>}
                     {leaves.map(l => <option key={`${l.epoch}:${l.leafIndex}`} value={`${l.epoch}:${l.leafIndex}`}>
                       {signerAddress(l.keystore.signer.address)} · {isPasskeySigner(l.keystore.signer) ? "Passkey" : "Wallet"} · {l.keystore.signer.is_owner ? "Owner" : "Limited access"}
                     </option>)}
                   </select>
                 </label>
-                {leaf?.keystore.signer.ecdsa_enabled && isPasskeySigner(leaf.keystore.signer) && <label>Sign with<select aria-label="Transaction authorization" disabled={busy} value={method} onChange={event => setAuthMode(event.target.value as "ecdsa" | "passkey")}><option value="ecdsa">Connected wallet</option><option value="passkey">Passkey</option></select></label>}
-                {leaf && <p className="field-help signer-help">{method === "passkey" ? credential ? "Your passkey will approve the transaction once gas is estimated." : "Import this passkey’s recovery metadata and open its original site to sign." : matchingWallet ? "Connected wallet is ready to authorize this account." : `Connect ${shortAddress(signerAddress(leaf.keystore.signer.address))} to authorize this transaction.`}</p>}
-                {!leaves.length && snapshot && <div role="alert" className="notice">
-                  {witnesses.unsupportedReasons.join(" ") || <>Register an active signer in <a href="/settings">Settings</a> to send transactions.</>}
+                {supportsBothMethods && <label>Sign with<select aria-label="Transaction authorization" disabled={busy} value={method} onChange={event => setAuthMode(event.target.value as "ecdsa" | "passkey")}><option value="ecdsa">Connected wallet</option><option value="passkey">Passkey</option></select></label>}
+                {checkedSigners && leaf && <p className="field-help signer-help">{method === "passkey" ? credential ? "Your passkey will approve the transaction once gas is estimated." : "Import this passkey’s recovery metadata and open its original site to sign." : matchingWallet ? "Connected wallet is ready to authorize this account." : `Connect ${shortAddress(signerAddress(leaf.keystore.signer.address))} to authorize this transaction.`}</p>}
+                {!leaves.length && checkedSigners && <div role="alert" className="notice">
+                  {[...new Set(checkedSigners.unverified.filter(({ record }) => supportsSigning(record)).map(({ reason }) => reason))].join(" ") || <>Register an active signer in <a href="/settings">Settings</a> to send transactions.</>}
                 </div>}
                 {!!pending.length && <div role="status" className="notice">This account has a pending transaction.{!busy && " Resolve it below before sending another."}</div>}
                 <div className="transaction-calls">

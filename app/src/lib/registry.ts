@@ -1,6 +1,7 @@
 import { LeanIMT } from "@zk-kit/lean-imt";
-import { IndexedMerkleTree, type IMTProof } from "indexed-merkle-tree";
+import { IndexedMerkleTree, type IMTNode, type IMTProof } from "indexed-merkle-tree";
 import {
+  BlockNotFoundError,
   domainSeparator,
   hashTypedData,
   hexToBytes,
@@ -58,17 +59,65 @@ export function formatIMTProof(p: IMTProof) {
 export function registryRoot(tree: LeanIMT<bigint>) {
   return tree.root ?? 0n;
 }
+const hashPair = (a: bigint, b: bigint) => hash([a, b]);
+
+type RegistryTrees = { registry: LeanIMT<bigint>; nullifiers: IndexedMerkleTree };
+type StoredEpoch = { epoch: string; leaves: string[]; nullifiers: { key: string; nextIdx: number; nextKey: string; value: string }[] };
+class RegistryHistoryError extends Error {}
+
 export class RegistryState {
-  private epochs = new Map<
-    string,
-    { registry: LeanIMT<bigint>; nullifiers: IndexedMerkleTree }
-  >();
+  private epochs = new Map<string, RegistryTrees>();
   private lastEpoch = 0n;
+
+  epochNumbers() {
+    return [...this.epochs.keys()].map(BigInt);
+  }
+
+  clone() {
+    const copy = new RegistryState();
+    copy.lastEpoch = this.lastEpoch;
+    for (const [epoch, trees] of this.epochs) {
+      const nullifiers = new IndexedMerkleTree(hash);
+      nullifiers.nodes = trees.nullifiers.nodes.map(node => ({ ...node }));
+      nullifiers.root = trees.nullifiers.root;
+      copy.epochs.set(epoch, { registry: LeanIMT.import(hashPair, trees.registry.export()), nullifiers });
+    }
+    return copy;
+  }
+
+  exportCheckpoint(): StoredEpoch[] {
+    return [...this.epochs].map(([epoch, { registry, nullifiers }]) => ({
+      epoch,
+      leaves: registry.leaves.map(String),
+      nullifiers: nullifiers.nodes.map(({ key, nextIdx, nextKey, value }) => ({ key: String(key), nextIdx, nextKey: String(nextKey), value: String(value) })),
+    }));
+  }
+
+  static restoreCheckpoint(epochs: StoredEpoch[]) {
+    const state = new RegistryState();
+    for (const { epoch, leaves, nullifiers: saved } of epochs) {
+      const epochNumber = field(epoch, "Epoch");
+      if (state.epochs.has(String(epochNumber))) throw new Error("Duplicate checkpoint epoch");
+      const registry = new LeanIMT(hashPair, leaves.map(leaf => field(leaf, "Registry leaf")));
+      const nullifiers = new IndexedMerkleTree(hash);
+      nullifiers.nodes = saved.map(({ key, nextIdx, nextKey, value }): IMTNode => {
+        if (!Number.isSafeInteger(nextIdx) || nextIdx < 0 || nextIdx >= saved.length)
+          throw new Error("Invalid checkpoint nullifier index");
+        return { key: field(key), nextIdx, nextKey: field(nextKey), value: field(value) };
+      });
+      if (nullifiers.nodes[0]?.key !== 0n) throw new Error("Invalid checkpoint nullifier sentinel");
+      nullifiers.root = nullifiers.generateProof(0n).root;
+      state.epochs.set(String(epochNumber), { registry, nullifiers });
+      if (epochNumber > state.lastEpoch) state.lastEpoch = epochNumber;
+    }
+    return state;
+  }
+
   epoch(epoch: string | bigint) {
     const key = String(field(epoch, "Epoch"));
     if (!this.epochs.has(key))
       this.epochs.set(key, {
-        registry: new LeanIMT<bigint>((a, b) => hash([a, b])),
+        registry: new LeanIMT(hashPair),
         nullifiers: new IndexedMerkleTree(hash),
       });
     return this.epochs.get(key)!;
@@ -76,14 +125,14 @@ export class RegistryState {
   apply(log: AccountSetLog) {
     for (const [name, value] of Object.entries(log)) field(value, name);
     if (log.epoch < this.lastEpoch || log.previousTreeEpoch > log.epoch)
-      throw new Error("Incomplete or unordered AccountSet history");
+      throw new RegistryHistoryError("Incomplete or unordered AccountSet history");
     const current = this.epoch(log.epoch),
       previous = this.epoch(log.previousTreeEpoch);
     if (
       log.registryIndex >= 2n ** 32n ||
       BigInt(current.registry.size) !== log.registryIndex
     )
-      throw new Error("Incomplete or unordered AccountSet history");
+      throw new RegistryHistoryError("Incomplete or unordered AccountSet history");
     if (
       log.nonceNullifier === 0n ||
       log.updateNullifier === 0n ||
@@ -93,7 +142,7 @@ export class RegistryState {
       ) ||
       (current === previous && log.nonceNullifier === log.updateNullifier)
     )
-      throw new Error("Invalid or duplicate registry nullifier");
+      throw new RegistryHistoryError("Invalid or duplicate registry nullifier");
     current.registry.insert(log.registryLeaf);
     // Match AccountRegistry._setAccount insertion order, including rollover.
     current.nullifiers.insert(log.nonceNullifier, log.nonceNullifier);
@@ -106,7 +155,7 @@ export class RegistryState {
       (tree.registry.root ?? 0n) !== registryRoot ||
       tree.nullifiers.root !== nullifierRoot
     )
-      throw new Error("Reconstructed roots differ from pinned chain roots");
+      throw new RegistryHistoryError("Reconstructed roots differ from pinned chain roots");
   }
   findNullifier(key: bigint) {
     field(key, "Nullifier");
@@ -119,23 +168,35 @@ export class RegistryState {
     }
     return undefined;
   }
-  witness(record: KeystoreLeafRecord, secret: string) {
+  private activeLeaf(record: KeystoreLeafRecord, secret: string) {
     field(secret, "Nullifying secret");
     if (hash([secret]) !== field(record.keystore.nullifying_public_key))
       throw new Error("Nullifying secret does not match saved leaf");
-    const tree = this.epoch(record.epoch);
+    const tree = this.epochs.get(String(field(record.epoch, "Epoch")));
     const index = Number(field(record.leafIndex, "Leaf index"));
     const leaf = registryLeaf(record.keystore);
     if (
+      !tree ||
       !Number.isSafeInteger(index) ||
       index >= 2 ** 32 ||
       field(record.registryLeaf) !== leaf ||
       tree.registry.leaves[index] !== leaf
     )
       throw new Error("Saved leaf does not match registry history");
-    const proof = tree.registry.generateProof(index);
-    if (proof.siblings.length > 32)
+    if (tree.registry.depth > 32)
       throw new Error("Registry tree exceeds circuit depth");
+    const key = updateNullifier(secret, record.leafIndex);
+    if (tree.nullifiers.nodes.some((node) => node.key === key)) return undefined;
+    return { tree, index, key };
+  }
+  isActive(record: KeystoreLeafRecord, secret: string) {
+    return !!this.activeLeaf(record, secret);
+  }
+  witness(record: KeystoreLeafRecord, secret: string) {
+    const active = this.activeLeaf(record, secret);
+    if (!active) throw new Error("Leaf has been revoked");
+    const { tree, index, key } = active;
+    const proof = tree.registry.generateProof(index);
     // Restore absent siblings at their actual levels. LeanIMT.generateProof
     // compresses these levels and its index is not the registry event index.
     const siblings: string[] = [];
@@ -149,9 +210,6 @@ export class RegistryState {
       width = Math.ceil(width / 2);
     }
     if (cursor !== proof.siblings.length) throw new Error("Invalid registry proof shape");
-    const key = updateNullifier(secret, record.leafIndex);
-    if (tree.nullifiers.nodes.some((node) => node.key === key))
-      throw new Error("Leaf has been revoked");
     const exclusion = tree.nullifiers.generateExclusionProof(key);
     if (!exclusion) throw new Error("Unable to prove leaf is active");
     return {
@@ -167,6 +225,7 @@ export const registryAbi = parseAbi([
   "event AccountSet(uint256 indexed epoch,uint256 indexed registryIndex,uint256 indexed registryLeaf,uint256 previousTreeEpoch,uint256 updateNullifier,uint256 nonceNullifier)",
   "function currentEpoch() view returns (uint256)",
   "function roots(uint256) view returns (uint256 registryRoot,uint256 nullifierRoot)",
+  "function nonceNullifierLeaves(uint256 nullifier) view returns (uint256 epoch,uint256 leafIndex)",
   "function setAccount((uint256 authTreeEpoch,uint256 previousTreeEpoch,uint256 authRootsHash,uint256 previousRootsHash,uint256 nonceRootsHash,uint256 registryLeaf,uint256 nonceNullifier,uint256 updateNullifier) entry,bytes proof)",
 ]);
 export type RegistrySnapshot = {
@@ -177,9 +236,28 @@ export type RegistrySnapshot = {
   blockNumber: bigint;
   blockHash: Hex;
 };
+type RegistrySource = { address: Address; fromBlock: bigint; blockNumber?: bigint; chainId?: number };
+type Checkpoint = { snapshot: RegistrySnapshot; restored?: true };
+
+async function verifyRegistryRoots(client: PublicClient, address: Address, blockNumber: bigint, state: RegistryState, base?: RegistryState) {
+  const currentEpoch = await client.readContract({ address, abi: registryAbi, functionName: "currentEpoch", blockNumber });
+  field(currentEpoch, "Current epoch");
+  const known = state.epochNumbers();
+  if (state === base && !known.includes(currentEpoch)) throw new RegistryHistoryError("Incomplete registry epoch history");
+  const epochs = [...new Set([0n, ...known, currentEpoch])].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+  if (epochs.some((epoch, index) => epoch !== BigInt(index)) || epochs.at(-1) !== currentEpoch)
+    throw new RegistryHistoryError("Incomplete registry epoch history");
+  for (const epoch of epochs) {
+    const roots = await client.readContract({ address, abi: registryAbi, functionName: "roots", args: [epoch], blockNumber });
+    state.assertRoots(epoch, ...roots);
+  }
+  return currentEpoch;
+}
+
 export async function loadRegistry(
   client: PublicClient,
-  config: { address: Address; fromBlock: bigint; blockNumber?: bigint },
+  config: RegistrySource,
+  checkpoint?: Checkpoint,
 ): Promise<RegistrySnapshot> {
   if (!isAddress(config.address, { strict: false }) || config.fromBlock < 0n)
     throw new Error("Invalid registry configuration");
@@ -192,82 +270,65 @@ export async function loadRegistry(
   if (
     !Number.isSafeInteger(chainId) ||
     chainId <= 0 ||
+    (config.chainId !== undefined && config.chainId !== chainId) ||
     (client.chain && client.chain.id !== chainId)
   )
     throw new Error("Registry RPC chain differs from the configured chain");
   const before = await client.getBlock({ blockNumber });
-  const state = new RegistryState();
-  const epochs = new Set<bigint>([0n]);
-  // Bound individual requests for providers with log-range limits. Providers may
-  // return logs out of order; sort by their canonical block and log positions.
-  for (let start = config.fromBlock; start <= blockNumber; start += 2000n) {
-    const end = start + 1999n < blockNumber ? start + 1999n : blockNumber;
-    const logs = await client.getLogs({
-      address: config.address,
-      event: registryAbi[0],
-      fromBlock: start,
-      toBlock: end,
-      strict: true,
-    });
-    for (const log of logs)
-      if (
-        log.removed ||
-        log.blockNumber === null ||
-        log.logIndex === null ||
-        log.blockNumber < start ||
-        log.blockNumber > end
-      )
-        throw new Error("Invalid registry log position; retry");
-    logs.sort((a, b) =>
-      a.blockNumber! < b.blockNumber!
-        ? -1
-        : a.blockNumber! > b.blockNumber!
-          ? 1
-          : a.logIndex! - b.logIndex!,
-    );
-    for (const log of logs) {
-      state.apply(log.args);
-      epochs.add(log.args.epoch);
-      epochs.add(log.args.previousTreeEpoch);
+  if (!before.hash) throw new Error("Missing pinned registry block hash");
+  let base = checkpoint?.snapshot;
+  if (base && (base.chainId !== chainId || base.address.toLowerCase() !== config.address.toLowerCase() ||
+      base.blockNumber < config.fromBlock || base.blockNumber > blockNumber)) base = undefined;
+  if (base) {
+    let anchor = before.hash;
+    if (base.blockNumber !== blockNumber) {
+      try {
+        anchor = (await client.getBlock({ blockNumber: base.blockNumber })).hash ?? "0x";
+      } catch (error) {
+        if (!(error instanceof BlockNotFoundError)) throw error;
+        anchor = "0x";
+      }
     }
+    if (anchor !== base.blockHash) base = undefined;
   }
-  const currentEpoch = await client.readContract({
-    address: config.address,
-    abi: registryAbi,
-    functionName: "currentEpoch",
-    blockNumber,
-  });
-  field(currentEpoch, "Current epoch");
-  epochs.add(currentEpoch);
-  const orderedEpochs = [...epochs].sort((a, b) =>
-    a < b ? -1 : a > b ? 1 : 0,
-  );
-  if (
-    orderedEpochs.some((epoch, index) => epoch !== BigInt(index)) ||
-    orderedEpochs.at(-1) !== currentEpoch
-  )
-    throw new Error("Incomplete registry epoch history");
-  for (const epoch of orderedEpochs) {
-    const roots = await client.readContract({
-      address: config.address,
-      abi: registryAbi,
-      functionName: "roots",
-      args: [epoch],
-      blockNumber,
-    });
-    state.assertRoots(epoch, ...roots);
+  if (base?.blockNumber === blockNumber && !checkpoint?.restored) return base;
+
+  async function reconcile(ancestor?: RegistrySnapshot): Promise<RegistrySnapshot> {
+    let state = ancestor?.state ?? new RegistryState();
+    // Page provider log ranges and apply the canonical block and log order.
+    for (let start = ancestor ? ancestor.blockNumber + 1n : config.fromBlock; start <= blockNumber; start += 2000n) {
+      const end = start + 1999n < blockNumber ? start + 1999n : blockNumber;
+      const logs = await client.getLogs({
+        address: config.address,
+        event: registryAbi[0],
+        fromBlock: start,
+        toBlock: end,
+        strict: true,
+      });
+      for (const log of logs)
+        if (log.removed || log.blockNumber === null || log.logIndex === null || log.blockNumber < start || log.blockNumber > end)
+          throw new Error("Invalid registry log position; retry");
+      logs.sort((a, b) => a.blockNumber! < b.blockNumber! ? -1 : a.blockNumber! > b.blockNumber! ? 1 : a.logIndex! - b.logIndex!);
+      if (logs.length && state === ancestor?.state) state = state.clone();
+      for (const log of logs) state.apply(log.args);
+    }
+    const currentEpoch = await verifyRegistryRoots(client, config.address, blockNumber, state, ancestor?.state);
+    if (pinnedHash !== (await client.getBlock({ blockNumber })).hash)
+      throw new Error("Registry block reorganized; retry");
+    if (ancestor && ancestor.blockNumber < blockNumber && (await client.getBlock({ blockNumber: ancestor.blockNumber })).hash !== ancestor.blockHash)
+      throw new Error("Registry checkpoint reorganized; retry");
+    return { state, currentEpoch, chainId, address: config.address, blockNumber, blockHash: pinnedHash };
   }
-  const after = await client.getBlock({ blockNumber });
-  if (!before.hash || before.hash !== after.hash)
-    throw new Error("Registry block reorganized; retry");
-  return {
-    state,
-    currentEpoch,
-    chainId,
-    address: config.address,
-    blockNumber,
-    blockHash: before.hash,
-  };
+
+  // A restored checkpoint is untrusted until its trees agree with the pinned roots.
+  // Check at the target head so an archive node is unnecessary after a long gap.
+  const pinnedHash = before.hash;
+  try {
+    return await reconcile(base);
+  } catch (error) {
+    if (!base || !checkpoint?.restored || !(error instanceof RegistryHistoryError)) throw error;
+    return reconcile();
+  }
 }
 export function nextNonce(history: KeystoreLeafRecord[]): bigint {
   const next = history.reduce(

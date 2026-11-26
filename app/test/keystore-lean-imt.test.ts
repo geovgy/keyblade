@@ -1,10 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { Noir, type CompiledCircuit } from "@noir-lang/noir_js";
 import { hexToBytes } from "viem";
 import artifact from "../../circuits/circuits/main/stealth_account_w_role_signature/target/stealth_account_w_role_signature.json";
 import { hash, registryLeaf, updateNullifier, type KeystoreLeafRecord } from "../src/lib/keystore";
 import { RegistryState, registryRoot, formatIMTProof } from "../src/lib/registry";
-import { inspectWitnesses } from "../src/hooks/witnesses";
+import { inspectSigners } from "../src/hooks/useSignerStatus";
 import { emptyInput, makeKeystore, signHash } from "../../circuits/test/helpers";
 
 const circuit = artifact as CompiledCircuit;
@@ -44,12 +44,25 @@ test("every physical leaf remains selectable as a LeanIMT grows through odd size
       expect(witness.registry_size).toBe(String(size));
       expect(witness.registry_siblings).toHaveLength(32);
       expect(witness.registry_siblings.filter(s => s !== "0")).toEqual(tree.registry.generateProof(index).siblings.map(String));
-      const inspected = inspectWitnesses({ state } as Parameters<typeof inspectWitnesses>[0], [record], "42");
-      expect(inspected.usable).toEqual([record]);
-      expect(inspected.unsupportedReasons).toEqual([]);
+      const inspected = inspectSigners({ state } as Parameters<typeof inspectSigners>[0], [record], "42");
+      expect(inspected.active).toEqual([record]);
+      expect(inspected.unverified).toEqual([]);
     }
   }
 }, 60_000);
+
+test("signer status checks the saved commitment without generating either Merkle proof", () => {
+  const { state, record, tree } = fixture(3, 2);
+  const registryProof = spyOn(tree.registry, "generateProof");
+  const exclusionProof = spyOn(tree.nullifiers, "generateExclusionProof");
+  expect(state.isActive(record, "42")).toBe(true);
+  expect(() => state.isActive(record, "43")).toThrow("Nullifying secret does not match saved leaf");
+  expect(() => state.isActive({ ...record, leafIndex: "1" }, "42")).toThrow("Saved leaf does not match registry history");
+  tree.nullifiers.insert(updateNullifier("42", record.leafIndex), 1n);
+  expect(state.isActive(record, "42")).toBe(false);
+  expect(registryProof).not.toHaveBeenCalled();
+  expect(exclusionProof).not.toHaveBeenCalled();
+});
 
 test("genuine Noir authorization accepts promoted leaves at their physical indices", async () => {
   for (const [size, index] of [[1, 0], [3, 2], [5, 4], [6, 4], [6, 5], [9, 8]]) {

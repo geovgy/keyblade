@@ -3,6 +3,7 @@ import {
   accountAddress,
   hash,
   registryLeaf,
+  updateNullifier,
   FIELD,
   type KeystoreIdentity,
   type KeystoreLeafRecord,
@@ -15,6 +16,7 @@ export type RecoveryScope = {
   registry: string;
   wallet: string;
 };
+type RecoveryDeployment = Pick<RecoveryScope, "chainId" | "registry">;
 export type SavedStealthAccount = AARecord & { executionChainId: number; nickname?: string };
 export type PendingWrite = {
   id: string;
@@ -29,6 +31,7 @@ export type RecoveryData = {
   pending: PendingWrite[];
   drafts: PendingWrite[];
   leaves: KeystoreLeafRecord[];
+  revokedLeaves?: string[];
   accounts: SavedStealthAccount[];
   passkeys: PasskeyCredential[];
   permissions?: Record<string, Hex>;
@@ -43,6 +46,57 @@ const key = (scope: RecoveryScope) =>
 const stealthAccountKey = (account: SavedStealthAccount) =>
   `${account.executionChainId}:${account.factory.toLowerCase()}:${account.implementation.toLowerCase()}:${account.aaAddress.toLowerCase()}`;
 const setupWalletKey = (scope: RecoveryScope) => `eez:setup-wallet:${key(scope)}`;
+const identitySelectionKey = (deployment: RecoveryDeployment) =>
+  `eez:selected-identity:1:${deployment.chainId}:${deployment.registry.toLowerCase()}`;
+const recoveryChanges = new EventTarget();
+const leafKey = (record: KeystoreLeafRecord) => `${record.epoch}:${record.leafIndex}:${record.registryLeaf}`;
+
+export function savedSigners(data: RecoveryData) {
+  const revoked = new Set(data.revokedLeaves);
+  return data.leaves.filter(record => BigInt(record.keystore.signer.address) !== 0n && !revoked.has(leafKey(record)));
+}
+
+export function subscribeRecovery(scope: RecoveryScope, notify: () => void) {
+  const storageKey = key(scope);
+  const onStorage = (event: StorageEvent) => {
+    if (event.storageArea === localStorage && (event.key === storageKey || event.key === null)) notify();
+  };
+  recoveryChanges.addEventListener(storageKey, notify);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    recoveryChanges.removeEventListener(storageKey, notify);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+export function recoveryRevision(scope: RecoveryScope) {
+  return localStorage.getItem(key(scope));
+}
+
+export function readIdentitySelection(deployment: RecoveryDeployment) {
+  const key = identitySelectionKey(deployment);
+  let wallet: string | null | undefined;
+  try { wallet = globalThis.sessionStorage?.getItem(key); }
+  catch { /* Fall back to the last explicit browser selection. */ }
+  try {
+    wallet ??= localStorage.getItem(key);
+    if (wallet && isAddress(wallet)) return readRecovery({ ...deployment, wallet }).identity;
+  } catch {
+    // A missing or unreadable selection leaves the saved identities available to choose.
+  }
+}
+
+export function saveIdentitySelection(deployment: RecoveryDeployment, wallet: string | undefined, tabOnly = false) {
+  const key = identitySelectionKey(deployment);
+  // An empty value remembers an explicit return to setup without falling back to another tab's selection.
+  const value = wallet?.toLowerCase() ?? "";
+  try { globalThis.sessionStorage?.setItem(key, value); }
+  catch { /* The current page can still use the selection. */ }
+  if (!tabOnly) {
+    try { localStorage.setItem(key, value); }
+    catch { /* The current tab can still use the selection. */ }
+  }
+}
 
 export function saveSetupWalletKey(scope: RecoveryScope, privateKey: Hex) {
   sessionStorage.setItem(setupWalletKey(scope), privateKey);
@@ -89,7 +143,7 @@ export const emptyRecovery = (scope: RecoveryScope): RecoveryData => ({
   operations: [],
 });
 export function readRecovery(scope: RecoveryScope): RecoveryData {
-  const raw = localStorage.getItem(key(scope));
+  const raw = recoveryRevision(scope);
   return raw ? parseRecovery(raw, scope) : emptyRecovery(scope);
 }
 export function parseRecovery(raw: string, scope: RecoveryScope): RecoveryData {
@@ -111,6 +165,10 @@ export function parseRecovery(raw: string, scope: RecoveryScope): RecoveryData {
       !Array.isArray(data.accounts)
     )
       throw new Error();
+    if (data.revokedLeaves !== undefined) {
+      const keys = new Set(data.leaves.map(leafKey));
+      if (!Array.isArray(data.revokedLeaves) || !data.revokedLeaves.every(id => keys.has(id))) throw new Error();
+    }
     if (
       data.identity &&
       (!isAddress(data.identity.ethAddress) ||
@@ -198,13 +256,17 @@ export function parseRecovery(raw: string, scope: RecoveryScope): RecoveryData {
   }
 }
 export function saveRecovery(data: RecoveryData) {
-  parseRecovery(JSON.stringify(data), data.scope);
-  localStorage.setItem(key(data.scope), JSON.stringify(data));
+  const raw = JSON.stringify(data);
+  parseRecovery(raw, data.scope);
+  const storageKey = key(data.scope);
+  localStorage.setItem(storageKey, raw);
+  recoveryChanges.dispatchEvent(new Event(storageKey));
 }
 export function appendConfirmedLeaf(
   scope: RecoveryScope,
   leaf: KeystoreLeafRecord,
   pendingId?: string,
+  update?: { previousTreeEpoch: bigint; updateNullifier: bigint },
 ) {
   const data = readRecovery(scope);
   if (
@@ -213,10 +275,35 @@ export function appendConfirmedLeaf(
     )
   )
     data.leaves.push(leaf);
+  if (update && data.identity) {
+    const secret = data.identity.nullifyingSecret;
+    const previous = data.leaves.find(record => BigInt(record.epoch) === update.previousTreeEpoch &&
+      BigInt(record.nonce) < BigInt(leaf.nonce) && updateNullifier(secret, record.leafIndex) === update.updateNullifier);
+    if (previous) data.revokedLeaves = [...new Set([...(data.revokedLeaves ?? []), leafKey(previous)])];
+  }
   if (pendingId) data.pending = data.pending.filter((p) => p.id !== pendingId);
   if (pendingId) data.drafts = data.drafts.filter((p) => p.id !== pendingId);
   saveRecovery(data);
   if (leaf.nonce === "0" && data.identity?.generatedWallet) discardSetupWalletKey(scope);
+}
+
+// A verified active signer can invalidate an earlier revocation hint after a reorg.
+export function saveSignerRevocations(data: RecoveryData, { active, revoked }: {
+  active: KeystoreLeafRecord[];
+  revoked: KeystoreLeafRecord[];
+}, canSave = () => true) {
+  const prior = new Set(data.revokedLeaves);
+  if (revoked.every(record => prior.has(leafKey(record))) && !active.some(record => prior.has(leafKey(record)))) return;
+  if (!canSave()) return;
+
+  const latest = readRecovery(data.scope);
+  const next = new Set(latest.revokedLeaves);
+  for (const record of revoked) next.add(leafKey(record));
+  for (const record of active) next.delete(leafKey(record));
+  const updated = latest.leaves.map(leafKey).filter(id => next.has(id));
+  const saved = new Set(latest.revokedLeaves);
+  if (updated.length !== saved.size || updated.some(id => !saved.has(id)))
+    saveRecovery({ ...latest, revokedLeaves: updated });
 }
 export function savePendingWrite(scope: RecoveryScope, pending: PendingWrite, permission?: Hex) {
   const data = readRecovery(scope);
@@ -332,6 +419,7 @@ export function importRecovery(data: RecoveryData) {
     identity: current.identity?.generatedWallet ? current.identity : data.identity ?? current.identity,
     identityNickname: current.identityNickname ?? data.identityNickname,
     leaves: [...leaves.values()],
+    revokedLeaves: [...new Set([...(current.revokedLeaves ?? []), ...(data.revokedLeaves ?? [])])],
     pending: [...pending.values()].filter(
       (p) =>
         ![...leaves.values()].some(

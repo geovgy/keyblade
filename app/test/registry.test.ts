@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
 import { Noir, type CompiledCircuit } from "@noir-lang/noir_js";
 import {
   createPublicClient,
@@ -32,6 +33,8 @@ import {
   type RegistrySnapshot,
 } from "../src/lib/registry";
 import { PASSKEY_VK_HASH } from "../src/lib/passkey";
+import { createRegistrySynchronizer } from "../src/lib/registry-sync";
+import { refreshRegistryThrough, registryQueryOptions } from "../src/hooks/registryQuery";
 
 const registryCircuit = registryArtifact as CompiledCircuit;
 const authorizationCircuit = authorizationArtifact as CompiledCircuit;
@@ -495,6 +498,170 @@ for (const [mode, message] of [
     ).rejects.toThrow(message);
   });
 }
+
+function checkpointFixture() {
+  let head = 10n;
+  let fork = 0n;
+  let omitSuffix = false;
+  let pauseNextLogs: (() => Promise<void>) | undefined;
+  let events = [{
+    blockNumber: 7n, logIndex: 0, removed: false,
+    args: { epoch: 0n, registryIndex: 0n, registryLeaf: 100n, previousTreeEpoch: 0n, nonceNullifier: 1000n, updateNullifier: 2000n },
+  }];
+  const ranges: [bigint, bigint][] = [];
+  const client = {
+    chain: { id: 31337 },
+    getChainId: async () => 31337,
+    getBlockNumber: async () => head,
+    getBlock: async ({ blockNumber }: { blockNumber: bigint }) => ({ hash: toHex(blockNumber + fork, { size: 32 }) }),
+    getLogs: async ({ fromBlock, toBlock }: { fromBlock: bigint; toBlock: bigint }) => {
+      ranges.push([fromBlock, toBlock]);
+      const pause = pauseNextLogs;
+      pauseNextLogs = undefined;
+      if (pause) await pause();
+      return events.filter(event => fromBlock <= event.blockNumber && event.blockNumber <= toBlock && (!omitSuffix || event.blockNumber <= 10n));
+    },
+    readContract: async ({ blockNumber, functionName, args }: { blockNumber: bigint; functionName: string; args?: [bigint] }) => {
+      const state = new RegistryState();
+      const prefix = events.filter(event => event.blockNumber <= blockNumber);
+      for (const event of prefix) state.apply(event.args);
+      if (functionName === "currentEpoch") return prefix.at(-1)?.args.epoch ?? 0n;
+      const epoch = state.epoch(args![0]);
+      return [registryRoot(epoch.registry), epoch.nullifiers.root];
+    },
+  } as unknown as PublicClient;
+  const storage = new Map<string, string>();
+  const sync = () => createRegistrySynchronizer(client, { address: registryAddress, chainId: 31337, fromBlock: 5n }, () => ({
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => { storage.set(key, value); },
+  }));
+  return {
+    ranges, storage, sync,
+    holdLogs: () => {
+      let pinned!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>(resolve => { pinned = resolve; });
+      const hold = new Promise<void>(resolve => { release = resolve; });
+      pauseNextLogs = () => { pinned(); return hold; };
+      return { started, release };
+    },
+    append: () => {
+      head = 12n;
+      events.push({
+        blockNumber: 11n, logIndex: 0, removed: false,
+        args: { epoch: 1n, registryIndex: 0n, registryLeaf: 101n, previousTreeEpoch: 0n, nonceNullifier: 1001n, updateNullifier: 2001n },
+      });
+    },
+    dropSuffix: (drop: boolean) => { omitSuffix = drop; },
+    reorganize: (height: bigint) => {
+      head = height;
+      fork += 100n;
+      events = [{ ...events[0], args: { ...events[0].args, registryLeaf: 202n } }];
+    },
+  };
+}
+
+test("refresh and browser reload at an unchanged registry head make zero log requests", async () => {
+  const fixture = checkpointFixture();
+  const refresh = fixture.sync();
+  const [first, unchanged] = await Promise.all([refresh(), refresh()]);
+  expect(unchanged).toBe(first);
+  expect(fixture.ranges).toEqual([[5n, 10n]]);
+  fixture.ranges.length = 0;
+  const restored = await fixture.sync()();
+  expect(restored.blockHash).toBe(first.blockHash);
+  expect(restored.state.exportCheckpoint()).toEqual(first.state.exportCheckpoint());
+  expect(fixture.ranges).toEqual([]);
+});
+
+test("an advancing checkpoint applies only the suffix and keeps prior roots intact after a failed verification", async () => {
+  const fixture = checkpointFixture();
+  const refresh = fixture.sync();
+  const original = await refresh();
+  const originalTrees = original.state.exportCheckpoint();
+  fixture.append();
+  fixture.ranges.length = 0;
+  fixture.dropSuffix(true);
+  await expect(refresh()).rejects.toThrow("Incomplete registry epoch history");
+  expect(original.state.exportCheckpoint()).toEqual(originalTrees);
+  fixture.dropSuffix(false);
+  const extended = await refresh();
+  expect(fixture.ranges).toEqual([[11n, 12n], [11n, 12n]]);
+  expect(extended.currentEpoch).toBe(1n);
+  expect(extended.state.epoch(1n).registry.leaves).toEqual([101n]);
+  expect(extended.state.epoch(0n).nullifiers.root).not.toBe(original.state.epoch(0n).nullifiers.root);
+  expect(original.state.exportCheckpoint()).toEqual(originalTrees);
+});
+
+test.each([10n, 13n])("a reorganized checkpoint rebuilds from deployment at head %s", async height => {
+  const fixture = checkpointFixture();
+  const refresh = fixture.sync();
+  const original = await refresh();
+  fixture.reorganize(height);
+  fixture.ranges.length = 0;
+  const replacement = await refresh();
+  expect(fixture.ranges).toEqual([[5n, height]]);
+  expect(replacement.blockHash).not.toBe(original.blockHash);
+  expect(replacement.state.epoch(0n).registry.leaves).toEqual([202n]);
+});
+
+test("a corrupted stored tree rebuilds even when the checkpoint block hash matches", async () => {
+  const fixture = checkpointFixture();
+  await fixture.sync()();
+  const [key, value] = [...fixture.storage][0];
+  const corrupt = JSON.parse(value);
+  corrupt.epochs[0].leaves[0] = "1";
+  fixture.storage.set(key, JSON.stringify(corrupt));
+  fixture.ranges.length = 0;
+  const rebuilt = await fixture.sync()();
+  expect(fixture.ranges).toEqual([[5n, 10n]]);
+  expect(rebuilt.state.epoch(0n).registry.leaves).toEqual([100n]);
+});
+
+test("an older in-flight refresh cannot overwrite a checkpoint published by another tab", async () => {
+  const fixture = checkpointFixture();
+  const { started, release } = fixture.holdLogs();
+  const older = fixture.sync()();
+  await started;
+  try {
+    fixture.append();
+    expect((await fixture.sync()()).blockNumber).toBe(12n);
+  } finally {
+    release();
+  }
+  expect((await older).blockNumber).toBe(10n);
+  const saved = JSON.parse([...fixture.storage.values()][0]);
+  expect(saved.blockNumber).toBe("12");
+});
+
+test("receipt recovery refetches after joining an older in-flight registry query", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  let finishInitial!: () => void;
+  const hold = new Promise<void>(resolve => { finishInitial = resolve; });
+  const heights: bigint[] = [];
+  let head = 10n;
+  const options = {
+    ...registryQueryOptions({ chainId: 31337, registry: registryAddress }),
+    queryFn: async () => {
+      const blockNumber = head;
+      heights.push(blockNumber);
+      await hold;
+      return { ...snapshot(), blockNumber };
+    },
+  };
+  const initial = client.fetchQuery(options);
+  head = 11n;
+  const recovery = refreshRegistryThrough(client, options, head);
+  finishInitial();
+  expect((await initial).blockNumber).toBe(10n);
+  expect((await recovery).blockNumber).toBe(11n);
+  expect(client.getQueryData(options.queryKey)?.blockNumber).toBe(11n);
+  expect(heights).toEqual([10n, 11n]);
+
+  await expect(refreshRegistryThrough(client, options, 12n)).rejects.toThrow("has not reached the confirmed transaction block");
+  expect(client.getQueryData(options.queryKey)?.blockNumber).toBe(11n);
+  client.clear();
+});
 
 test("event reconstruction rejects duplicates without inserting a partial registry leaf", () => {
   const s = snapshot();

@@ -1,15 +1,14 @@
 import { confirmedRegistryLeaf, savedReplacement } from "./registryRecovery";
-import { useMemo, useState, useEffect } from "react";
-import { createPublicClient, encodeFunctionData, http, TransactionReceiptNotFoundError, type Address } from "viem";
+import { useState, useEffect } from "react";
+import { encodeFunctionData, TransactionReceiptNotFoundError, type Address, type TransactionReceipt } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useWalletClient, useSwitchChain } from "wagmi";
 import { config } from "../lib/config";
-import { rollupChain } from "../lib/wallet";
+import { refreshRegistryThrough, registryClient as client, registryQueryOptions } from "./registryQuery";
 import { credentialForSigner, type PasskeyCredential } from "../lib/passkey";
 import { provePasskey } from "../lib/webauthn";
 import {
-  loadRegistry,
   nextNonce,
   prepareRegistryChange,
   registryAbi,
@@ -29,19 +28,11 @@ import {
   readSetupWalletKey,
   saveRecovery,
   savePendingWrite,
+  type RecoveryData,
   type RecoveryScope,
+  type PendingWrite,
 } from "../lib/storage";
-export const registryQueryKey = (scope?: RecoveryScope) => [
-  "registry",
-  scope?.chainId,
-  scope?.registry.toLowerCase(),
-  scope?.wallet.toLowerCase(),
-];
-export function useRegistry(scope?: RecoveryScope) {
-  const client = useMemo(
-    () => createPublicClient({ chain: rollupChain, transport: http(config.rollupRpc) }),
-    [],
-  );
+export function useRegistry(scope?: RecoveryScope, recovery?: RecoveryData) {
   const queryClient = useQueryClient();
   const [phase, setPhase] = useState("");
   const [startedAt, setStartedAt] = useState(0);
@@ -49,76 +40,51 @@ export function useRegistry(scope?: RecoveryScope) {
   const [submittedHash, setSubmittedHash] = useState<`0x${string}`>();
   const { data: wallet } = useWalletClient();
   const { switchChainAsync } = useSwitchChain();
-  const queryKey = registryQueryKey(scope);
-  const query = useQuery({
-    queryKey,
-    enabled:
-      !!scope &&
-      !!config.rollupRpc &&
-      config.deploymentStartBlock !== undefined,
+  const options = registryQueryOptions(scope);
+  const { queryKey } = options;
+  const query = useQuery(options);
+  const snapshot = query.data;
+  const identity = recovery?.identity;
+  const initialNonce = useQuery({
+    queryKey: ["registry-initial-nonce", scope?.chainId, scope?.registry.toLowerCase(), scope?.wallet.toLowerCase(), snapshot?.blockHash],
+    enabled: !!snapshot && !!scope && !!identity && (!recovery.leaves.length || !!readSetupWalletKey(scope)),
     queryFn: async () => {
-      if (!scope || config.deploymentStartBlock === undefined)
-        throw new Error("Registry configuration missing");
-      if ((await client.getChainId()) !== scope.chainId)
-        throw new Error("RollupX RPC chain mismatch");
-      // Recover receipts after a reload or a confirmation timeout, without a manual refresh.
-      const saved = readRecovery(scope);
-      if (saved.identity) for (const pending of saved.pending) {
-        if (!pending.txHash) continue;
-        try {
-          const receipt = await client.getTransactionReceipt({ hash: pending.txHash });
-          if (receipt.status === "reverted") {
-            const latest = readRecovery(scope);
-            latest.pending = latest.pending.filter(write => write.id !== pending.id);
-            saveRecovery(latest);
-          } else {
-            appendConfirmedLeaf(scope, confirmedRegistryLeaf(scope, saved.identity, pending, receipt), pending.id);
-          }
-        } catch (error) {
-          if (!(error instanceof TransactionReceiptNotFoundError)) throw error;
-        }
-      }
-      const snapshot = await loadRegistry(client, {
-        address: scope.registry as Address,
-        fromBlock: config.deploymentStartBlock,
+      if (!snapshot || !scope || !identity) throw new Error("Registry or recovery unavailable");
+      const [epoch, index] = await client.readContract({
+        address: snapshot.address,
+        abi: registryAbi,
+        functionName: "nonceNullifierLeaves",
+        args: [nonceNullifier(identity.nullifyingSecret, identity.ethAddress, "0")],
+        blockNumber: snapshot.blockNumber,
       });
-      if (snapshot.chainId !== scope.chainId)
-        throw new Error("RollupX RPC chain mismatch");
-      const recovery = readRecovery(scope);
-      const nonceUsed = recovery.identity
-        ? await client.readContract({
-            address: scope.registry as Address,
-            abi: [
-              {
-                type: "function",
-                name: "nonceNullifierLeaves",
-                stateMutability: "view",
-                inputs: [{ name: "nullifier", type: "uint256" }],
-                outputs: [{ type: "uint256" }, { type: "uint256" }],
-              },
-            ],
-            functionName: "nonceNullifierLeaves",
-            args: [
-              nonceNullifier(
-                recovery.identity.nullifyingSecret,
-                scope.wallet as Address,
-                "0",
-              ),
-            ],
-            blockNumber: snapshot.blockNumber,
-          })
-        : undefined;
-      const initialNonceUsed = nonceUsed ? nonceUsed[1] !== 0n : undefined;
-      if (initialNonceUsed && recovery.identity?.generatedWallet) discardSetupWalletKey(scope);
-      return {
-        snapshot,
-        recovery,
-        initialNonceUsed,
-      };
+      if ((await client.getBlock({ blockNumber: snapshot.blockNumber })).hash !== snapshot.blockHash)
+        throw new Error("Registry block reorganized; refresh");
+      return epoch !== 0n || index !== 0n;
     },
+    staleTime: Infinity,
     refetchOnWindowFocus: false,
-    refetchInterval: query => query.state.data?.recovery.pending.some(write => write.txHash) ? 5_000 : false,
   });
+  useEffect(() => {
+    if (scope && identity?.generatedWallet && initialNonce.data) discardSetupWalletKey(scope);
+  }, [scope, identity, initialNonce.data]);
+
+  async function syncConfirmedBlock(block: Pick<TransactionReceipt, "blockNumber" | "blockHash">) {
+    const snapshot = await refreshRegistryThrough(queryClient, options, block.blockNumber);
+    const canonical = await client.getBlock({ blockNumber: block.blockNumber });
+    if (canonical.hash !== block.blockHash)
+      throw new Error("Registry transaction block reorganized; check the receipt again");
+    return snapshot;
+  }
+
+  async function recordConfirmedReceipt(recoveryScope: RecoveryScope, signerIdentity: KeystoreIdentity, pending: PendingWrite, receipt: TransactionReceipt) {
+    // Keep the pending write recoverable until the registry can verify it.
+    const { record, update } = confirmedRegistryLeaf(recoveryScope, signerIdentity, pending, receipt);
+    const snapshot = await syncConfirmedBlock(receipt);
+    // Check membership, even if a later write has already revoked this configuration.
+    snapshot.state.isActive(record, signerIdentity.nullifyingSecret);
+    appendConfirmedLeaf(recoveryScope, record, pending.id, update);
+  }
+
   const change = useMutation({
     mutationFn: async (input: {
       identity: KeystoreIdentity;
@@ -158,12 +124,7 @@ export function useRegistry(scope?: RecoveryScope) {
         await switchChainAsync({ chainId: scope.chainId });
       }
       setPhase("Checking registry…");
-      const snapshot = await loadRegistry(client, {
-        address: scope.registry as Address,
-        fromBlock: config.deploymentStartBlock,
-      });
-      if (snapshot.chainId !== scope.chainId)
-        throw new Error("RollupX RPC chain mismatch");
+      const snapshot = await queryClient.fetchQuery(options);
       const recovery = readRecovery(scope);
       if (recovery.pending.length)
         throw new Error(
@@ -217,11 +178,7 @@ export function useRegistry(scope?: RecoveryScope) {
         throw new Error(
           "Registry transaction reverted; pending recovery retained",
         );
-      appendConfirmedLeaf(
-        scope,
-        confirmedRegistryLeaf(scope, input.identity, { id, record: draft, txHash }, receipt),
-        id,
-      );
+      await recordConfirmedReceipt(scope, input.identity, { id, record: draft, txHash }, receipt);
       return txHash;
     },
     onMutate: () => {
@@ -230,7 +187,6 @@ export function useRegistry(scope?: RecoveryScope) {
       setElapsed(0);
       setSubmittedHash(undefined);
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });
   useEffect(() => {
     if (!change.isPending) return;
@@ -240,6 +196,32 @@ export function useRegistry(scope?: RecoveryScope) {
     );
     return () => clearInterval(timer);
   }, [change.isPending, startedAt]);
+  useQuery({
+    queryKey: ["registry-receipts", scope?.chainId, scope?.registry.toLowerCase(), scope?.wallet.toLowerCase()],
+    enabled: !!scope && !!identity && !change.isPending && !!recovery?.pending.some(write => write.txHash),
+    queryFn: async () => {
+      if (!scope || !identity) throw new Error("Recovery unavailable");
+      if ((await client.getChainId()) !== scope.chainId) throw new Error("RollupX RPC chain mismatch");
+      for (const pending of readRecovery(scope).pending) {
+        if (!pending.txHash) continue;
+        try {
+          const receipt = await client.getTransactionReceipt({ hash: pending.txHash });
+          if (receipt.status === "reverted") {
+            const latest = readRecovery(scope);
+            latest.pending = latest.pending.filter(write => write.id !== pending.id);
+            saveRecovery(latest);
+          } else {
+            await recordConfirmedReceipt(scope, identity, pending, receipt);
+          }
+        } catch (error) {
+          if (!(error instanceof TransactionReceiptNotFoundError)) throw error;
+        }
+      }
+      return null;
+    },
+    refetchInterval: 5_000,
+    refetchOnWindowFocus: false,
+  });
   const resolve = useMutation({
     mutationFn: async () => {
       if (!scope || config.deploymentStartBlock === undefined)
@@ -264,11 +246,7 @@ export function useRegistry(scope?: RecoveryScope) {
             saveRecovery(latest);
             continue;
           }
-          appendConfirmedLeaf(
-            scope,
-            confirmedRegistryLeaf(scope, data.identity, pending, receipt),
-            pending.id,
-          );
+          await recordConfirmedReceipt(scope, data.identity, pending, receipt);
         } else {
           const end = await client.getBlockNumber();
           let found = false;
@@ -299,15 +277,21 @@ export function useRegistry(scope?: RecoveryScope) {
                 e.args.registryLeaf === BigInt(pending.record.registryLeaf),
             );
             if (event) {
+              if (event.blockNumber === null || event.blockHash === null)
+                throw new Error("Registry event has no confirmed block");
+              const record = {
+                ...pending.record,
+                epoch: String(event.args.epoch),
+                leafIndex: String(event.args.registryIndex),
+                txHash: event.transactionHash,
+              };
+              const snapshot = await syncConfirmedBlock({ blockNumber: event.blockNumber, blockHash: event.blockHash });
+              snapshot.state.isActive(record, data.identity.nullifyingSecret);
               appendConfirmedLeaf(
                 scope,
-                {
-                  ...pending.record,
-                  epoch: String(event.args.epoch),
-                  leafIndex: String(event.args.registryIndex),
-                  txHash: event.transactionHash,
-                },
+                record,
                 pending.id,
+                event.args,
               );
               found = true;
               break;
@@ -316,19 +300,11 @@ export function useRegistry(scope?: RecoveryScope) {
           if (!found) {
             const nonce = await client.readContract({
               address: scope.registry as Address,
-              abi: [
-                {
-                  type: "function",
-                  name: "nonceNullifierLeaves",
-                  stateMutability: "view",
-                  inputs: [{ type: "uint256" }],
-                  outputs: [{ type: "uint256" }, { type: "uint256" }],
-                },
-              ],
+              abi: registryAbi,
               functionName: "nonceNullifierLeaves",
               args: [expected],
             });
-            if (nonce[1] !== 0n && !superseded)
+            if ((nonce[0] !== 0n || nonce[1] !== 0n) && !superseded)
               throw new Error(
                 "Nonce is consumed without a matching configuration event; restore the complete recovery history",
               );
@@ -343,5 +319,14 @@ export function useRegistry(scope?: RecoveryScope) {
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });
-  return { ...query, change, resolve, phase, elapsed, submittedHash };
+  return {
+    ...query,
+    refetch: async () => {
+      const refreshed = await query.refetch();
+      if (initialNonce.isError && refreshed.data?.blockHash === snapshot?.blockHash) await initialNonce.refetch();
+    },
+    error: query.error ?? (recovery?.leaves.length === 0 ? initialNonce.error : null),
+    initialNonceUsed: initialNonce.data,
+    change, resolve, phase, elapsed, submittedHash,
+  };
 }

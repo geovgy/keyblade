@@ -242,6 +242,9 @@ select {
 .signers-panel { padding: 0; overflow: hidden; }
 .signers-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 28px; }
 .signers-heading h2 { margin: 6px 0; font-size: 25px; }
+.signers-title { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 10px; }
+.signers-status { color: #716b61; font-size: 11px; }
+.signers-status:empty { display: none; }
 .signers-heading p { font-size: 13px; margin: 0; }
 .signer-table-scroll { width: 100%; overflow-x: auto; }
 .signer-table { width: 100%; border-collapse: collapse; text-align: left; }

@@ -5,7 +5,6 @@ import {
   createPublicClient,
   http,
   toHex,
-  type Address,
   type Hex,
 } from "viem";
 import { UserOperationReceiptNotFoundError } from "viem/account-abstraction";
@@ -16,6 +15,7 @@ import { credentialForSigner } from "../lib/passkey";
 import { provePasskey } from "../lib/webauthn";
 import { Prover } from "../lib/prover";
 import { entryPointAbi } from "../lib/abi";
+import { registryQueryOptions } from "./registryQuery";
 import type { GasOverrides } from "../lib/user-operation-gas";
 import {
   createAAService,
@@ -28,7 +28,6 @@ import {
 } from "../lib/aa";
 import {
   prepareAuthorization,
-  loadRegistry,
   registryRoot,
   type RegistrySnapshot,
 } from "../lib/registry";
@@ -42,6 +41,7 @@ import {
   renameStealthAccount,
   saveRecovery,
   saveStealthAccount,
+  type RecoveryData,
   type RecoveryScope,
   type SavedStealthAccount,
 } from "../lib/storage";
@@ -58,11 +58,11 @@ type ExecutionInput = AccountExecution & {
 export function useAccounts(
   scope: RecoveryScope,
   identity: KeystoreIdentity,
+  recovery: RecoveryData,
   snapshot?: RegistrySnapshot,
 ) {
   const queryClient = useQueryClient();
   const [stage, setStage] = useState<string | { transactionHash: Hex }>("");
-  const [revision, setRevision] = useState(0);
   const preloaded = useRef<{ mode: "ecdsa" | "passkey"; prover: Prover }>();
   const preload = useCallback((mode: "ecdsa" | "passkey") => {
     const preparation = {
@@ -115,9 +115,8 @@ export function useAccounts(
     [scope.chainId],
   );
 
-  const readPending = (): PendingOperation[] =>
-    readRecovery(scope)
-      .operations.filter(
+  const pendingOperations = (data: RecoveryData): PendingOperation[] =>
+    data.operations.filter(
         (o) =>
           o.factory.toLowerCase() === config.factory?.toLowerCase() &&
           o.implementation.toLowerCase() ===
@@ -142,7 +141,6 @@ export function useAccounts(
       implementation: config.implementation,
     });
     saveRecovery(data);
-    setRevision((x) => x + 1);
   };
   // A confirmed nonce settles every saved proof attempt for that same operation slot.
   function clearNonce(pending: PendingOperation) {
@@ -156,7 +154,6 @@ export function useAccounts(
         BigInt(p.operation.nonce) !== BigInt(pending.operation.nonce),
     );
     saveRecovery(data);
-    setRevision((x) => x + 1);
     void queryClient.invalidateQueries({ queryKey: ["account-balance", pending.chainId, config.executionRpc, pending.operation.sender.toLowerCase()] });
   }
   async function request(input: ExecutionInput): Promise<ExecuteRequest> {
@@ -171,15 +168,9 @@ export function useAccounts(
     ))
       throw new Error("Connect the wallet for the selected ECDSA signer");
     if (!passkeyMode) await switchChainAsync({ chainId: config.executionChainId });
-    const fresh = await loadRegistry(
-      createPublicClient({ transport: http(config.rollupRpc) }),
-      {
-        address: scope.registry as Address,
-        fromBlock: config.deploymentStartBlock!,
-      },
-    );
-    if (fresh.chainId !== scope.chainId)
-      throw new Error("RollupX RPC chain mismatch");
+    const fresh = await queryClient.fetchQuery(registryQueryOptions(scope));
+    if (!fresh.state.isActive(input.leaf, identity.nullifyingSecret))
+      throw new Error("Leaf has been revoked");
     const trees = fresh.state.epoch(input.leaf.epoch);
     const rootsHash = hash([
       input.leaf.epoch,
@@ -310,7 +301,6 @@ export function useAccounts(
         ...record,
         executionChainId: config.executionChainId,
       });
-      setRevision((x) => x + 1);
       return record;
     },
   });
@@ -318,7 +308,7 @@ export function useAccounts(
     mutationFn: async (input: ExecutionInput) => {
       if (!service) throw new Error("Execution configuration missing");
       if (
-        readPending().some(
+        pendingOperations(readRecovery(scope)).some(
           (p) =>
             p.operation.sender.toLowerCase() ===
             input.record.aaAddress.toLowerCase(),
@@ -394,16 +384,12 @@ export function useAccounts(
     getFeeQuote: service?.getFeeQuote,
     preload,
     create,
-    rename: (account: SavedStealthAccount, nickname: string) => {
-      renameStealthAccount(scope, account, nickname);
-      setRevision(current => current + 1);
-    },
+    rename: (account: SavedStealthAccount, nickname: string) => renameStealthAccount(scope, account, nickname),
     execute,
     retry,
     refresh,
     stage,
-    revision,
-    accounts: savedStealthAccounts(readRecovery(scope).accounts, identity.accountAddress),
-    pending: readPending(),
+    accounts: savedStealthAccounts(recovery.accounts, identity.accountAddress),
+    pending: pendingOperations(recovery),
   };
 }

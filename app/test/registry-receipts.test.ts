@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { encodeAbiParameters, encodeEventTopics, parseAbiParameters, toHex, zeroHash, type TransactionReceipt } from "viem";
 import { confirmedRegistryLeaf } from "../src/hooks/registryRecovery";
-import { inspectWitnesses } from "../src/hooks/witnesses";
+import { inspectSigners } from "../src/hooks/useSignerStatus";
 import { createIdentity, makeKeystore, nonceNullifier, registryLeaf, updateNullifier, type KeystoreLeafRecord } from "../src/lib/keystore";
 import { RegistryState, registryAbi, type RegistrySnapshot } from "../src/lib/registry";
 
@@ -28,11 +28,13 @@ function receipt(record: KeystoreLeafRecord, overrides = {}): Pick<TransactionRe
 
 test("confirmed signer uses actual receipt position rather than its predicted draft position", () => {
   const draft = leaf();
-  const confirmed = confirmedRegistryLeaf(scope, identity, { id: "new", record: draft, txHash }, receipt(draft));
+  const { record: confirmed, update } = confirmedRegistryLeaf(scope, identity, { id: "new", record: draft, txHash }, receipt(draft));
   expect(confirmed.epoch).toBe("2");
   expect(confirmed.leafIndex).toBe("17");
   expect(confirmed.txHash).toBe(txHash);
   expect(confirmed.keystore).toEqual(draft.keystore);
+  expect(update.previousTreeEpoch).toBe(0n);
+  expect(update.updateNullifier).toBe(123n);
 });
 
 test("unrelated emitters, nonces and signer leaves cannot confirm a pending signer", () => {
@@ -51,7 +53,7 @@ test("reverted or mismatched transactions never add signers", () => {
   expect(() => confirmedRegistryLeaf(scope, identity, pending, receipt(draft, { transactionHash: zeroHash }))).toThrow("does not match");
 });
 
-test("updates replace active signer configuration and revocations remove its former witness", () => {
+test("updates replace active signer configuration and revocations remove it from the signer list", () => {
   const state = new RegistryState();
   const first = leaf();
   function apply(record: KeystoreLeafRecord, previous?: KeystoreLeafRecord) {
@@ -63,8 +65,8 @@ test("updates replace active signer configuration and revocations remove its for
   const updated = { ...leaf("1", registry), leafIndex: "1" };
   apply(updated, first);
   const snapshot = { state } as RegistrySnapshot;
-  expect(inspectWitnesses(snapshot, [first, updated], identity.nullifyingSecret).usable).toEqual([updated]);
+  expect(inspectSigners(snapshot, [first, updated], identity.nullifyingSecret)).toMatchObject({ active: [updated], revoked: [first] });
   const revoked = { ...leaf("2", "0x0000000000000000000000000000000000000000"), leafIndex: "2" };
   apply(revoked, updated);
-  expect(inspectWitnesses(snapshot, [first, updated], identity.nullifyingSecret).usable).toEqual([]);
+  expect(inspectSigners(snapshot, [first, updated, revoked], identity.nullifyingSecret).active).toEqual([]);
 });

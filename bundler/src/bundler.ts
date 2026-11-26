@@ -221,10 +221,9 @@ export class Bundler {
     return this.exclusive(async () => {
       await this.refreshPending();
       let record = this.store.get(userOpHash);
-      if (record?.status === "rejected") throw new ComposerFeeRejection();
       if (
         record &&
-        record.status !== "failed" &&
+        (isPending(record) || record.status === "included") &&
         handleOpsData(
           parseUserOperation(record.userOperation),
           this.gateway.address,
@@ -244,11 +243,13 @@ export class Bundler {
           return userOpHash;
         record.status = "submitted";
       }
-      if (record && record.status !== "failed") {
+      if (record && isPending(record)) {
         // Retry exactly the same signed transaction, including after an ambiguous HTTP timeout.
         if (!(await this.submit(record))) throw new ComposerFeeRejection();
         return userOpHash;
       }
+      // An admission-rejected operation can be retried explicitly. Check current
+      // fees and simulate again before allocating a fresh outer transaction nonce.
       // Repair an earlier unacknowledged submission before allocating its successor's EOA nonce.
       for (const previous of [...this.store.records.values()].filter(isPending).sort(
         (a, b) => a.transactionNonce - b.transactionNonce,
@@ -330,7 +331,7 @@ export class Bundler {
         throw new Error("Composer returned a different transaction hash");
     } catch (error) {
       // This specific admission response arrives before the composer holds the
-      // transaction. Keep the record and release the nonce for a fresh proof.
+      // transaction. Keep the record and release the outer transaction nonce.
       if (error instanceof ComposerFeeRejection) {
         record.status = "rejected";
         await this.save();

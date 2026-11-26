@@ -13,6 +13,6 @@ export const invalidParams = (message: string): RpcError =>
 
 export class ComposerFeeRejection extends RpcError {
   constructor() {
-    super(-32500, "EEZ composer rejected the UserOperation's priority fee. Refresh the proof to sign with a new fee quote.");
+    super(-32003, "EEZ Composer declined the signed priority fee. Retry the signed operation or refresh the proof for a new fee quote.", { code: "l1_tip_underfunded" });
   }
 }

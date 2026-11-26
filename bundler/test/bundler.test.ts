@@ -249,10 +249,32 @@ describe("EEZ bundler", () => {
     expect([...store.records.values()][0]?.status).toBe("rejected");
     expect(gateway.submitted[1]).toBe(gateway.submitted[0]);
 
+    await expect(bundler.send(op)).rejects.toMatchObject({
+      code: -32003,
+      data: { code: "l1_tip_underfunded" },
+    });
     gateway.rejectComposerFee = false;
-    await expect(bundler.send(op)).rejects.toThrow("Refresh the proof");
     await bundler.send({ ...op, maxFeePerGas: 30n, maxPriorityFeePerGas: 8n });
-    expect(gateway.signed.map((tx) => tx.nonce)).toEqual([7, 7]);
+    expect(gateway.signed.map((tx) => tx.nonce)).toEqual([7, 7, 7]);
+  });
+
+  test("an explicitly retried fee rejection rechecks validation and keeps the signed operation and caps", async () => {
+    const gateway = new FakeGateway();
+    const bundler = new Bundler(config(), gateway, new OperationStore());
+    const op = operation();
+    gateway.rejectComposerFee = true;
+    await expect(bundler.send(op)).rejects.toBeInstanceOf(ComposerFeeRejection);
+    gateway.rejectComposerFee = false;
+    await bundler.recoverPending();
+    expect(gateway.submitted).toHaveLength(1);
+
+    gateway.estimateFailure = new RpcError(-32507, "AA24 signature error");
+    await expect(bundler.send(op)).rejects.toThrow("AA24 signature error");
+    expect(gateway.submitted).toHaveLength(1);
+    gateway.estimateFailure = undefined;
+    await bundler.send(op);
+    expect(gateway.signed[1]).toEqual(gateway.signed[0]);
+    expect(gateway.submitted[1]).toBe(gateway.submitted[0]);
   });
 
   test("a failed disk write is retried before any identical request can broadcast", async () => {

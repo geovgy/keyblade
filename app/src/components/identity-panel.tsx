@@ -9,7 +9,7 @@ import { errorText } from "../lib/errors";
 import type { KeystoreIdentity } from "../lib/keystore";
 import { discardSetupWalletKey, importRecovery, localIdentities, parseRecovery, readRecovery, renameIdentity, saveRecovery, saveSetupWalletKey } from "../lib/storage";
 import { recoveryMessage, verifyRecoveryIdentity } from "../lib/wallet";
-import { registryQueryKey } from "../hooks/useRegistry";
+import { registryQueryKey } from "../hooks/registryQuery";
 import { Button } from "./button";
 import { NicknameEditor } from "./nickname-editor";
 
@@ -97,7 +97,8 @@ export function IdentityPanel({ identity, onIdentityChange, disabled }: {
       if (imported.scope?.chainId !== config.rollupChainId || imported.scope?.registry?.toLowerCase() !== config.registry.toLowerCase()) throw new Error("Recovery deployment mismatch");
       const data = parseRecovery(raw, imported.scope);
       importRecovery(data);
-      selectIdentity(readRecovery(data.scope).identity);
+      const importedIdentity = readRecovery(data.scope).identity;
+      if (importedIdentity) selectIdentity(importedIdentity);
       await queryClient.invalidateQueries({ queryKey: registryQueryKey(data.scope) });
       setStatus("Recovery imported.");
     } catch (error) { setStatus(errorText(error)); }
@@ -156,7 +157,7 @@ export function IdentityPanel({ identity, onIdentityChange, disabled }: {
           </div>
         </div>
         {scope && renaming && <NicknameEditor key={scope.wallet} label="Identity nickname" nickname={nickname} disabled={busy}
-          onCancel={() => setRenaming(false)} onSave={value => { onIdentityChange(renameIdentity(scope, value)); setRenaming(false); }} />}
+          onCancel={() => setRenaming(false)} onSave={value => { renameIdentity(scope, value); setRenaming(false); }} />}
       </div>}
       <div className="row identity-actions">
         {(identity || identities.length > 0) && <Button type="button" size="sm" variant="outline" ref={changeButton}
@@ -179,7 +180,10 @@ export function IdentityPanel({ identity, onIdentityChange, disabled }: {
       <div id={pickerId} className="identity-picker" hidden={!choosing}>
         {choosing && <>
           <label>Saved identities<select autoFocus value={identity?.ethAddress.toLowerCase() ?? ""} disabled={busy} onChange={event => {
-            selectIdentity(identities.find(data => data.scope.wallet.toLowerCase() === event.target.value)?.identity);
+            const selected = identities.find(data => data.scope.wallet.toLowerCase() === event.target.value);
+            if (!selected?.identity) return;
+            selectIdentity(selected.identity);
+            void queryClient.invalidateQueries({ queryKey: registryQueryKey(selected.scope) });
           }}>
             <option value="" disabled>Select an identity</option>
             {identities.map(data => <option key={data.scope.wallet.toLowerCase()} value={data.scope.wallet.toLowerCase()}>{data.identityNickname ? `${data.identityNickname} · ${data.scope.wallet}` : data.scope.wallet}</option>)}

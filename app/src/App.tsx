@@ -1,11 +1,13 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { ConnectKitButton } from "connectkit";
 import { ArrowUpRight, Check, Copy, LayoutDashboard, Settings, ShieldCheck } from "lucide-react";
 import { toHex } from "viem";
 import { config, missingConfig } from "./lib/config";
-import { localIdentities, readRecovery } from "./lib/storage";
+import { readIdentitySelection, savedSigners, saveIdentitySelection } from "./lib/storage";
 import type { KeystoreIdentity } from "./lib/keystore";
 import { useRegistry } from "./hooks/useRegistry";
+import { useRecovery } from "./hooks/useRecovery";
+import { useSignerStatus } from "./hooks/useSignerStatus";
 import { errorText } from "./lib/errors";
 import { LocalDemo } from "./components/LocalDemo";
 import { IdentityPanel } from "./components/identity-panel";
@@ -16,26 +18,29 @@ import "./App.css";
 
 type Page = "accounts" | "settings";
 const currentPage = (): Page => window.location.pathname.replace(/\/$/, "") === "/settings" ? "settings" : "accounts";
+const deployment = config.registry && config.rollupChainId
+  ? { registry: config.registry, chainId: config.rollupChainId }
+  : undefined;
 
 export default function App() {
   const [page, setPage] = useState<Page>(currentPage);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
   const [identity, setIdentity] = useState<KeystoreIdentity | undefined>(() =>
-    config.registry && config.rollupChainId
-      ? localIdentities(config.rollupChainId, config.registry)[0]?.identity
-      : undefined,
+    deployment ? readIdentitySelection(deployment) : undefined,
   );
-  const scope = identity && config.registry && config.rollupChainId
-    ? { wallet: identity.ethAddress, registry: config.registry, chainId: config.rollupChainId }
-    : undefined;
+  const wallet = identity?.ethAddress;
+  const scope = useMemo(() => wallet && deployment ? { ...deployment, wallet } : undefined, [wallet]);
+  const recovery = useRecovery(scope);
   // Keep receipt tracking alive when navigating between accounts and settings.
-  const registry = useRegistry(scope);
+  const registry = useRegistry(scope, recovery);
+  const snapshot = registry.error ? undefined : registry.data;
+  const checkedSigners = useSignerStatus(snapshot, recovery, identity?.nullifyingSecret, registry.isFetching);
+  const signers = useMemo(() => checkedSigners?.active ?? (recovery ? savedSigners(recovery) : []), [checkedSigners, recovery]);
   const scopeKey = scope ? `${scope.chainId}:${scope.registry.toLowerCase()}:${scope.wallet.toLowerCase()}` : "";
   const accountAddress = identity ? toHex(BigInt(identity.accountAddress), { size: 32 }) : "";
-  const recovery = scope ? readRecovery(scope) : undefined;
-  const needsFirstSigner = registry.data?.initialNonceUsed === false;
-  const checkingSetup = !!recovery && !registry.data && recovery.leaves.length === 0;
+  const needsFirstSigner = registry.initialNonceUsed === false && recovery?.leaves.length === 0;
+  const checkingSetup = !!recovery && registry.initialNonceUsed === undefined && recovery.leaves.length === 0;
   const onboarding = !identity || needsFirstSigner || checkingSetup;
   const title = onboarding ? "Set up your keystore" : page === "settings" ? "Settings" : "Your accounts";
 
@@ -47,6 +52,16 @@ export default function App() {
   useEffect(() => {
     document.title = `${title} · Keystore`;
   }, [title]);
+  useEffect(() => {
+    if (deployment) saveIdentitySelection(deployment, wallet, true);
+  }, [wallet]);
+
+  function selectIdentity(value: KeystoreIdentity | undefined) {
+    if (deployment) saveIdentitySelection(deployment, value?.ethAddress);
+    setIdentity(value);
+    setCopied(false);
+    setCopyError("");
+  }
 
   function navigate(event: MouseEvent<HTMLAnchorElement>, destination: Page) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -93,12 +108,12 @@ export default function App() {
           ? <div role="alert" className="panel stack"><p>{errorText(registry.error)}</p><div><Button variant="outline" onClick={() => void registry.refetch()} disabled={registry.isFetching}>Retry registry check</Button></div></div>
           : <p role="status" className="panel">Checking signer registration…</p>)}
 
-        {scope && identity && <div hidden={checkingSetup || (page !== "settings" && !needsFirstSigner)}>
-          <RegistryPanel key={scopeKey} scope={scope} identity={identity} registry={registry} />
+        {scope && identity && recovery && <div hidden={checkingSetup || (page !== "settings" && !needsFirstSigner)}>
+          <RegistryPanel key={scopeKey} scope={scope} identity={identity} recovery={recovery} registry={registry} signers={signers} checkedSigners={checkedSigners} bootstrap={needsFirstSigner} />
         </div>}
 
         <section hidden={page !== "accounts"} aria-label="Accounts page">
-          {identity && scope && (!onboarding || !!recovery?.accounts.length) && <>
+          {identity && scope && recovery && (!onboarding || !!recovery.accounts.length) && <>
             {registry.change.isSuccess && !registry.change.variables?.owner && registry.change.variables?.identity.ethAddress === identity.ethAddress &&
               <div className="notice setup-notice" role="status">Your first signer is registered. You can create a stealth account below.</div>}
             <section className="panel account-overview" aria-label="Keystore account">
@@ -116,12 +131,12 @@ export default function App() {
               {copyError && <p role="alert">{copyError}</p>}
             </section>
             {registry.error && <div role="alert" className="notice">{errorText(registry.error)}</div>}
-            <AccountsPanel key={scopeKey} scope={scope} identity={identity} snapshot={registry.data?.snapshot} />
+            <AccountsPanel key={scopeKey} scope={scope} identity={identity} recovery={recovery} snapshot={snapshot} signers={signers} checkedSigners={checkedSigners} statusUnavailable={!!registry.error} />
           </>}
         </section>
 
         <div hidden={page !== "settings" && !onboarding}>
-          <IdentityPanel identity={identity} onIdentityChange={value => { setIdentity(value); setCopied(false); setCopyError(""); }} disabled={registry.change.isPending || registry.resolve.isPending} />
+          <IdentityPanel identity={identity} onIdentityChange={selectIdentity} disabled={registry.change.isPending || registry.resolve.isPending} />
         </div>
         {config.localDemo && <details hidden={page !== "settings"} className="panel utility-panel"><summary>Local test network &amp; faucet</summary><LocalDemo /></details>}
       </main>
