@@ -11,13 +11,59 @@ on:
 jobs:
   build:
     name: Circuit Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-      - name: Install bun
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Install Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.1'
+      - name: Install Bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - name: Install Nargo
+        run: |
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/noir.tar.gz" \
+            https://github.com/noir-lang/noir/releases/download/v1.0.0/noir-x86_64-unknown-linux-gnu.tar.gz
+          echo "a62f5b44a6db8ca8f0c20f841aa788ea56776e5aaf2ebd672c02dcf397901264  $RUNNER_TEMP/noir.tar.gz" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/noir"
+          tar -xzf "$RUNNER_TEMP/noir.tar.gz" -C "$RUNNER_TEMP/noir"
+          echo "$RUNNER_TEMP/noir" >> "$GITHUB_PATH"
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.5
       - name: Install dependencies
-        run: bun install
-      - name: Run tests
+        run: bun install --frozen-lockfile
+      - name: Install Chromium
+        run: bun run playwright install --with-deps --only-shell chromium
+      - name: Passkey browser smoke test on the sandbox
+        run: bun run test:browser
+      - name: Compile all three circuit projects
+        run: bun run --cwd circuits build
+      - name: Circuit tests
+        working-directory: circuits
         run: bun test
+      - name: App checks
+        run: |
+          bun run test:app
+          bun run lint:app
+          bun run build:app
+      - name: Bundler checks
+        run: |
+          bun run test:bundler
+          bun run typecheck:bundler
+      - name: Build contracts for isolated Anvil tests
+        run: FOUNDRY_PROFILE=eez forge build --root contracts
+      - name: Proof-backed registration and transfer
+        run: bun run --cwd app test:integration
+      - name: Bundler integration
+        run: bun run --cwd bundler test:integration

@@ -10,6 +10,8 @@
     "bundler"
   ],
   "scripts": {
+    "sandbox": "sh scripts/sandbox.sh",
+    "test:browser": "playwright test",
     "bundler": "bun run --cwd bundler start",
     "test:bundler": "bun run --cwd bundler test",
     "typecheck:bundler": "bun run --cwd bundler typecheck",
@@ -19,7 +21,9 @@
     "lint:app": "bun run --cwd app lint"
   },
   "devDependencies": {
-    "@types/bun": "latest"
+    "@playwright/test": "1.61.0",
+    "@types/bun": "latest",
+    "viem": "2.56.3"
   },
   "peerDependencies": {
     "typescript": "^5"

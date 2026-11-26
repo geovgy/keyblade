@@ -2,9 +2,13 @@
 
 The app manages RollupX keystore signers and counterfactual AccountV08 accounts. It uses viem, wagmi, ConnectKit, TanStack Query and shadcn components. Proofs run locally in the browser. Deployment and live EEZ acceptance testing remain with the project owner.
 
-## Setup
+## Local sandbox
 
-Use Bun, Nargo 1.0.0 and the repository's initialized submodules. From the repository root:
+Run `bun run sandbox` from the repository root to start Anvil, deploy the contracts and open the app. Use the pinned tools listed in the root README. [Sandbox quickstart](../README.md#run-the-local-sandbox)
+
+## Configure an existing deployment
+
+Run these commands from the repository root.
 
 ```sh
 bun install --frozen-lockfile
@@ -12,17 +16,21 @@ bun run --cwd circuits build
 cp app/.env.example app/.env.local
 ```
 
-Fill the environment file from verified deployment records, then run `bun run app`. No production addresses or chain IDs are supplied. `VITE_DEPLOYMENT_START_BLOCK` must include the registry deployment; reconstruction requires complete AccountSet history. The execution-chain authorization address is the **EEZ proxy**, while registry and source chain metadata refer to RollupX. WalletConnect is optional; injected wallets work without a project ID.
+Fill the environment file from verified deployment records. Set `VITE_DEPLOYMENT_START_BLOCK` to the block where the registry was deployed so the app can reconstruct its full AccountSet history. Use the execution-chain **EEZ proxy** as the authorization address and the original RollupX registry as the source registry. WalletConnect is optional. Injected wallets work without a project ID.
 
 `prepare:circuits` copies the compiled registry, authorization and passkey artifacts into generated, ignored `public/circuits` files. Development, production builds and app tests invoke it automatically. It also precomputes the account's public verification key, caches it by bytecode hash and backend version, and checks its hash against the checked-in Solidity verifier. Noir 1.0.0 and Barretenberg 6.0.0 use `verifierTarget: 'evm'` to match the checked-in ZK Honk verifiers. Legacy `keccak: true` produces incompatible non-ZK proofs. The prover initializes Noir's WASM assets explicitly and uses 2^20 BN254 setup points. It downloads public parameters from Aztec's CRS hosts and caches the decoded 64 MiB setup in memory and, when available, IndexedDB. A failed cache write does not block proving. Proofs still need substantial browser time and memory; test on a desktop browser.
 
-Set `VITE_BUNDLER_URL=/rpc/bundler`, plus server-only `BUNDLER_PROXY_URL` and optional `BUNDLER_API_KEY`, for local development. Production hosting needs an equivalent same-origin reverse proxy. Never put the bundler API secret in a `VITE_` variable. The Vite proxy is development-only. Pimlico's browser endpoint must support the configured execution chain and account/paymaster policy.
+For a frontend-only Vite session, run `bun run app`. Vite proxies `/rpc/bundler` when you set `BUNDLER_PROXY_URL`. Full onboarding also needs a same-origin `/api/registry` relay. Build the frontend and serve it with `app/server.ts` for the same-origin relay and RPC routes. Keep `BUNDLER_API_KEY` and `REGISTRY_RELAYER_PRIVATE_KEY` in the server environment. The fee endpoint must support the execution chain and the configured gas payment policy. [Environment variables](.env.example)
 
 ## Identity and signer history
 
-Connect a wallet and choose **Recover identity**. A stable message scoped to RollupX and its registry produces the recovery signature. The app hashes its r/s halves, reduced to the circuit field, with Poseidon2; it excludes the recovery byte. Repeating the same signature recovers the same secret and keystore field address. Recovery verifies the signer and refuses to overwrite an existing identity with a different secret. Wallets that produce different signatures for the same message require the original backup.
+Choose **Create wallet in browser** or **Use connected wallet**. The identity wallet signs a stable recovery message scoped to RollupX and its registry. The app reduces the signature's r/s halves to the circuit field and hashes them with Poseidon2. Repeating the signature recovers the same secret and keystore field address. If your wallet generates a different signature each time, use the original recovery file.
 
-The initial nonce-nullifier lookup controls the persistent registration prompt. Initial registration locks the signer address to the identity wallet and keeps owner/ECDSA enabled with no authorization proof. An active ECDSA owner can add or update signers; delete writes zero address, zero hashes and both flags false. Removing the last usable owner can prevent further management. The authorization selector offers ECDSA, the bundled passkey circuit, or a custom verification key. Choose **Passkey**, then **Create passkey** to enroll with your device. Registration derives the 20-byte signer address from the P-256 public key, disables ECDSA, and supplies the bundled circuit’s VK hash. Credential ID, public key and RP ID are saved immediately in scoped recovery data, including if registration is cancelled; choose that saved passkey to retry. Export recovery to back up this metadata and the identity secret. The private key stays in the authenticator: importing recovery does not recreate it, and signing requires the original RP site and a device with the passkey. Choose a passkey owner under **Authorize signer changes with** to manage signers without a connected wallet. Initial identity recovery and bootstrap still require the identity wallet.
+The first signer is an owner. If you created the wallet in the browser, choose **Create passkey** and then **Register first signer**. The temporary wallet signs the initial registration, and the app removes its key after confirmation. If you used an existing wallet, you can register a passkey or use the identity wallet as the first signer. Passkey registration derives the signer address from the P-256 public key and records the bundled circuit's verification key hash.
+
+The app saves the passkey's credential ID, public key, and RP ID at enrollment so you can select it again if registration is interrupted. A recovery file backs up that metadata and the identity secret. The authenticator holds the passkey private key. To sign, return to the original RP site with an authenticator that has the credential.
+
+In **Settings**, choose an active wallet or passkey owner under **Authorize with** to add, change, or revoke a signer. New signers can use an Ethereum wallet, the bundled passkey circuit, or a custom verification key. **Revoke** writes an empty configuration and nullifies the previous leaf. Keep a usable owner to manage the keystore after revocation. The app checks each saved signer's status against current registry state when you return.
 
 Browser storage is scoped to the original identity wallet, RollupX chain and registry. Select that identity or import its backup while connecting a rotated ECDSA signer. Registry events do not contain complete signer configurations, so export recovery after every change. Exports contain the private secret, complete confirmed leaves, pending registry writes, archived drafts, saved account blindings and pending signed operations. Keep them private and backed up. Re-signing alone cannot reconstruct lost leaf configurations or random account blindings.
 
@@ -42,11 +50,11 @@ After a timeout, retry the exact saved operation. **Refresh proof for same trans
 
 The dummy proof fails before the full verifier path. The app therefore applies a configurable verification floor and leaves the genuine, unchanged handleOps preflight as the final check. `VITE_VERIFICATION_GAS_FLOOR` defaults to 3,000,000, matching the bundler default; tune it for the deployed EEZ route and set `MAX_VERIFICATION_GAS` at least as high. The isolated direct-verifier test uses 5,000,000 because local Honk verification alone exceeds 4 million gas. This direct path is not a measurement of the EEZ proxy route.
 
-## Existing circuit limitation
+## Revocation and registry roots
 
-`circuits/circuits/lib/shared/src/merkle.nr` consumes an index bit only for nonzero siblings, while the same index determines the revocation nullifier. Some unpaired LeanIMT paths therefore need a compressed index different from their physical event index. The app rejects these witnesses and explains that registry growth may make a usable path available.
+The app uses the physical leaf index from the registry event to build LeanIMT witnesses and derive revocation nullifiers. This includes leaves promoted past levels with a missing sibling. For account execution, `AccountAuthorization` supplies the registry's stored leaf count for the proof's roots, which binds the authorization to the correct path layout.
 
-This client guard does **not** repair the on-chain circuit issue: a genuine Noir regression shows a revoked physical leaf at index 2 can authorize using compressed index 1 in a three-leaf tree. Arbitrary external proof generators remain able to exploit that mismatch. Circuits and generated verifiers were left unchanged under the requested scope; this needs a separate circuit/verifier correction before relying on revocation security. The only contract change here is `ROOT_VALIDITY_DURATION = 5 minutes`.
+The app uses the current roots when it checks saved signers and builds new proofs. The registry still accepts retired roots for five minutes, so a proof against roots from before a revocation can remain usable during that window.
 
 ## Verification
 
@@ -58,6 +66,8 @@ bun run lint:app
 bun run build:app
 bun run test:bundler
 bun run typecheck:bundler
+bun run playwright install --only-shell chromium
+bun run test:browser
 FOUNDRY_PROFILE=eez forge test --root contracts
 ```
 
@@ -68,4 +78,4 @@ FOUNDRY_PROFILE=eez forge build --root contracts
 bun run --cwd app test:integration
 ```
 
-It requires `anvil` on PATH (or `ANVIL_BIN`) and compiled circuits. Allow up to 30 minutes on slow machines. Optional `APP_PROOF_CACHE=/tmp/keystore-proof-cache` reuses test proofs keyed by compiled bytecode and complete witness inputs; use a fresh cache after changing deployment fixtures. It never contacts a live EEZ environment or spends real funds. Cross-chain composition, production sponsorship and live deployment are step 7 and remain untested here.
+It requires `anvil` on PATH (or `ANVIL_BIN`) and compiled circuits. Allow up to 30 minutes on slow machines. Optional `APP_PROOF_CACHE=/tmp/keystore-proof-cache` reuses test proofs keyed by compiled bytecode and complete witness inputs. Use a fresh cache after changing deployment fixtures. This test uses a single local chain and test ETH.
