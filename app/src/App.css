@@ -298,11 +298,22 @@ select {
 .backup-reminder { display: block; margin-top: 6px; color: #716b61; font-size: 11px; }
 .utility-panel > summary { cursor: pointer; font-size: 14px; font-weight: 600; }
 .utility-panel > summary > span { margin-left: 12px; font-size: 11px; font-weight: 400; color: #716b61; }
-.utility-content { margin-top: 24px; }
-.utility-content p { font-size: 13px; margin: 0; }
-.identity-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 16px; }
-.recovery-actions { align-items: flex-end; }
-.recovery-actions label { flex: 1; min-width: 200px; }
+.identity-settings-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.identity-settings-heading h2 { margin: 0; font-size: 22px; }
+.identity-card { display: grid; min-width: 0; gap: 16px; padding: 14px 16px; background: #f6f8f3; border: 1px solid #dfdad1; border-radius: 5px; }
+.identity-card-header, .identity-card-main { display: flex; align-items: center; gap: 14px; }
+.identity-card-header { flex-wrap: wrap; justify-content: space-between; }
+.identity-card-main { flex: 1 1 280px; min-width: 0; }
+.identity-card-address { display: grid; min-width: 0; gap: 4px; overflow-wrap: anywhere; }
+.identity-card-address span, .identity-recovery-note { color: #716b61; font-size: 12px; }
+.identity-card-address strong { font-size: 16px; font-weight: 600; }
+.identity-card-address code { color: #655334; }
+.identity-card-actions { gap: 6px; }
+.identity-actions { gap: 8px; }
+.identity-picker:not([hidden]) { display: grid; justify-items: start; gap: 10px; width: min(100%, 480px); min-width: 0; }
+.identity-picker label { width: 100%; min-width: 0; }
+.identity-picker select { min-width: 0; text-overflow: ellipsis; }
+.identity-recovery-note { margin: 0; }
 .utility-panel > .panel { margin: 24px 0 0; }
 
 @media (max-width: 960px) {
@@ -326,7 +337,7 @@ select {
   .signer-table th:first-child, .signer-table td:first-child { padding-left: 20px; }
   .signer-notice { margin: 0 20px 20px; }
   .signer-editor { padding: 22px 20px; }
-  .signer-access, .permission-times, .identity-controls { grid-template-columns: 1fr; }
+  .signer-access, .permission-times { grid-template-columns: 1fr; }
   .utility-panel { padding: 22px 20px; }
   .utility-panel > summary > span { display: block; margin: 8px 0 0; }
   .selected-account-balance strong { font-size: 23px; }
@@ -405,5 +416,6 @@ footer { display: flex; align-items: center; justify-content: space-between; gap
   .onboarding-options { grid-template-columns: minmax(0, 1fr); }
   .onboarding-option { padding: 16px; }
   .onboarding-option p, .onboarding-option code { min-height: auto; }
+  .identity-settings { padding: 22px 20px; }
   footer { align-items: flex-start; flex-direction: column; gap: 10px; line-height: 1.6; }
 }

@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useModal } from "connectkit";
-import { ArrowUpRight, Pencil, Wallet } from "lucide-react";
+import { ArrowLeftRight, ArrowUpRight, Download, Pencil, RotateCcw, Upload, Wallet } from "lucide-react";
 import { useAccount, useSignMessage } from "wagmi";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { config } from "../lib/config";
@@ -25,8 +25,13 @@ export function IdentityPanel({ identity, onIdentityChange, disabled }: {
   const [status, setStatus] = useState("");
   const [setupError, setSetupError] = useState("");
   const [settingUp, setSettingUp] = useState<"wallet" | "browser">();
+  const [importing, setImporting] = useState(false);
   const [renaming, setRenaming] = useState(false);
-  const busy = disabled || !!settingUp;
+  const [choosing, setChoosing] = useState(false);
+  const pickerId = useId();
+  const changeButton = useRef<HTMLButtonElement>(null);
+  const recoveryFile = useRef<HTMLInputElement>(null);
+  const busy = disabled || !!settingUp || importing;
   const identities = config.registry && config.rollupChainId ? localIdentities(config.rollupChainId, config.registry) : [];
   const scope = identity && config.registry && config.rollupChainId
     ? { wallet: identity.ethAddress, registry: config.registry, chainId: config.rollupChainId }
@@ -37,6 +42,7 @@ export function IdentityPanel({ identity, onIdentityChange, disabled }: {
     if (busy || !config.registry || !config.rollupChainId || (source === "wallet" && !address)) return;
     setSettingUp(source);
     setRenaming(false);
+    setChoosing(false);
     setSetupError("");
     setStatus("");
     try {
@@ -61,6 +67,16 @@ export function IdentityPanel({ identity, onIdentityChange, disabled }: {
     } catch (error) { (identity ? setStatus : setSetupError)(errorText(error)); }
     finally { setSettingUp(undefined); }
   }
+
+  function selectIdentity(value: KeystoreIdentity | undefined) {
+    changeButton.current?.focus();
+    onIdentityChange(value);
+    setChoosing(false);
+    setRenaming(false);
+    setStatus("");
+    setSetupError("");
+  }
+
   function exportData() {
     if (!scope) return;
     const url = URL.createObjectURL(new Blob([JSON.stringify(readRecovery(scope), null, 2)], { type: "application/json" }));
@@ -69,6 +85,23 @@ export function IdentityPanel({ identity, onIdentityChange, disabled }: {
     anchor.download = "keystore-recovery.json";
     anchor.click();
     URL.revokeObjectURL(url);
+  }
+
+  async function importData(file: File) {
+    if (busy || !config.registry || !config.rollupChainId) return;
+    setImporting(true);
+    setStatus("");
+    try {
+      const raw = await file.text();
+      const imported = JSON.parse(raw);
+      if (imported.scope?.chainId !== config.rollupChainId || imported.scope?.registry?.toLowerCase() !== config.registry.toLowerCase()) throw new Error("Recovery deployment mismatch");
+      const data = parseRecovery(raw, imported.scope);
+      importRecovery(data);
+      selectIdentity(readRecovery(data.scope).identity);
+      await queryClient.invalidateQueries({ queryKey: registryQueryKey(data.scope) });
+      setStatus("Recovery imported.");
+    } catch (error) { setStatus(errorText(error)); }
+    finally { setImporting(false); }
   }
 
   return <>
@@ -97,51 +130,65 @@ export function IdentityPanel({ identity, onIdentityChange, disabled }: {
       </div>
       {setupError && <p role="alert" className="notice">{setupError}</p>}
     </section>}
-    <details className="panel utility-panel identity-settings">
-    <summary>Identity &amp; recovery <span>{identity ? "Manage backup and switch identity" : "Import a recovery file or select a saved identity"}</span></summary>
-    <div className="stack utility-content">
-      <p>Recover your identity with your wallet signature. Recovery files contain private identity material and your configuration history. Keep them secure and export a new backup after changes.</p>
-      <div className="identity-controls">
-        <label>Local identity<select value={identity?.ethAddress.toLowerCase() ?? ""} disabled={busy} onChange={event => {
-          onIdentityChange(identities.find(data => data.scope.wallet.toLowerCase() === event.target.value)?.identity);
-          setRenaming(false);
-          setStatus("");
-          setSetupError("");
-        }}>
-          <option value="">Select identity</option>
-          {identities.map(data => <option key={data.scope.wallet.toLowerCase()} value={data.scope.wallet.toLowerCase()}>{data.identityNickname ? `${data.identityNickname} · ${data.scope.wallet}` : data.scope.wallet}</option>)}
-        </select></label>
-        {identity && <div className="row">
-          <button type="button" className="icon-action" aria-label="Rename identity" title="Rename identity"
-            disabled={busy || renaming || !scope} onClick={() => { setStatus(""); setRenaming(true); }}>
-            <Pencil size={16} aria-hidden="true" />
-          </button>
-          <Button disabled={busy || !address || !config.registry || !config.rollupChainId} onClick={() => void setUpIdentity("wallet")}>{settingUp === "wallet" ? "Recovering…" : "Recover identity"}</Button>
-        </div>}
+    <section className="panel stack identity-settings" aria-labelledby="identity-settings-title">
+      <div className="identity-settings-heading">
+        <h2 id="identity-settings-title">Identity &amp; recovery</h2>
+        <span className="account-count">{identities.length} saved</span>
       </div>
-      {scope && renaming && <NicknameEditor key={scope.wallet} label="Identity nickname" nickname={nickname} disabled={busy}
-        onCancel={() => setRenaming(false)} onSave={value => { onIdentityChange(renameIdentity(scope, value)); setRenaming(false); }} />}
-      <div className="row recovery-actions">
-        <Button variant="outline" disabled={!scope} onClick={exportData}>Export recovery</Button>
-        <label>Import recovery<input type="file" accept="application/json" disabled={busy || !config.registry || !config.rollupChainId} onChange={async event => {
-          const file = event.target.files?.[0];
-          if (!file || !config.registry || !config.rollupChainId) return;
-          try {
-            const raw = await file.text();
-            const imported = JSON.parse(raw);
-            if (imported.scope?.chainId !== config.rollupChainId || imported.scope?.registry?.toLowerCase() !== config.registry.toLowerCase()) throw new Error("Recovery deployment mismatch");
-            const data = parseRecovery(raw, imported.scope);
-            importRecovery(data);
-            setRenaming(false);
-            onIdentityChange(readRecovery(data.scope).identity);
-            await queryClient.invalidateQueries({ queryKey: registryQueryKey(data.scope) });
-            setStatus("Recovery imported.");
-          } catch (error) { setStatus(errorText(error)); }
-          event.target.value = "";
-        }} /></label>
+      {identity && <div className="identity-card">
+        <div className="identity-card-header">
+          <div className="identity-card-main">
+            <span className="onboarding-icon"><Wallet size={20} aria-hidden="true" /></span>
+            <div className="identity-card-address">
+              <span>Selected identity</span>
+              {nickname && <strong>{nickname}</strong>}
+              <code className="mono">{identity.ethAddress}</code>
+            </div>
+          </div>
+          <div className="row identity-card-actions">
+            <button type="button" className="icon-action" aria-label="Rename identity" title="Rename identity"
+              disabled={busy || renaming || !scope} onClick={() => { setStatus(""); setChoosing(false); setRenaming(true); }}>
+              <Pencil size={16} aria-hidden="true" />
+            </button>
+            <Button type="button" size="sm" variant="outline" disabled={!scope || importing} onClick={exportData}>
+              <Download size={15} aria-hidden="true" /> Export recovery
+            </Button>
+          </div>
+        </div>
+        {scope && renaming && <NicknameEditor key={scope.wallet} label="Identity nickname" nickname={nickname} disabled={busy}
+          onCancel={() => setRenaming(false)} onSave={value => { onIdentityChange(renameIdentity(scope, value)); setRenaming(false); }} />}
+      </div>}
+      <div className="row identity-actions">
+        {(identity || identities.length > 0) && <Button type="button" size="sm" variant="outline" ref={changeButton}
+          aria-expanded={choosing} aria-controls={pickerId} disabled={busy}
+          onClick={() => { setRenaming(false); setChoosing(!choosing); }}>
+          <ArrowLeftRight size={15} aria-hidden="true" /> {identity ? "Change identity" : "Choose identity"}
+        </Button>}
+        {identity && <Button type="button" size="sm" variant="outline" disabled={busy || !address || !scope} onClick={() => void setUpIdentity("wallet")}>
+          <RotateCcw size={15} aria-hidden="true" /> {settingUp === "wallet" ? "Recovering…" : "Recover identity"}
+        </Button>}
+        <Button type="button" size="sm" variant="outline" disabled={busy || !config.registry || !config.rollupChainId} onClick={() => recoveryFile.current?.click()}>
+          <Upload size={15} aria-hidden="true" /> {importing ? "Importing…" : "Import recovery"}
+        </Button>
+        <input ref={recoveryFile} type="file" accept="application/json,.json" hidden onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file) void importData(file);
+        }} />
       </div>
+      <div id={pickerId} className="identity-picker" hidden={!choosing}>
+        {choosing && <>
+          <label>Saved identities<select autoFocus value={identity?.ethAddress.toLowerCase() ?? ""} disabled={busy} onChange={event => {
+            selectIdentity(identities.find(data => data.scope.wallet.toLowerCase() === event.target.value)?.identity);
+          }}>
+            <option value="" disabled>Select an identity</option>
+            {identities.map(data => <option key={data.scope.wallet.toLowerCase()} value={data.scope.wallet.toLowerCase()}>{data.identityNickname ? `${data.identityNickname} · ${data.scope.wallet}` : data.scope.wallet}</option>)}
+          </select></label>
+          {identity && <button type="button" className="text-link" disabled={busy} onClick={() => selectIdentity(undefined)}>Set up another identity</button>}
+        </>}
+      </div>
+      <p className="identity-recovery-note">Recovery files contain private identity material. Keep them secure and export a fresh backup after changes.</p>
       {status && <div role="status" className="notice">{status}</div>}
-    </div>
-    </details>
+    </section>
   </>;
 }
