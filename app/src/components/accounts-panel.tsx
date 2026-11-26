@@ -14,7 +14,7 @@ import { readRecovery } from "../lib/storage";
 import { credentialForSigner, isPasskeySigner } from "../lib/passkey";
 import { decodeSignerPermission, matchesPermissionCalldata, signerPermissionHash } from "../lib/signer-permission";
 import { stealthAccountName } from "../lib/stealth-accounts";
-import { DEFAULT_VERIFICATION_GAS_FLOOR, parseGasOverrides, userOperationGasFields, type GasInputs, type GasOverrides } from "../lib/user-operation-gas";
+import { DEFAULT_VERIFICATION_GAS_FLOOR, gasInputPatterns, parseGasOverrides, userOperationGasFields, type GasInputs, type GasOverrides } from "../lib/user-operation-gas";
 import { inspectWitnesses } from "../hooks/witnesses";
 import { useAccounts } from "../hooks/useAccounts";
 import { useAccountBalances } from "../hooks/useAccountBalances";
@@ -288,7 +288,10 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                         <label key={name}>{label}{unit === "gwei" ? " (gwei)" : ""}<Input value={gasInputs[name] ?? ""}
                           placeholder={gasPlaceholders[name]}
                           inputMode={unit === "gwei" ? "decimal" : "numeric"} disabled={busy}
-                          onChange={event => setGasInputs(current => ({ ...current, [name]: event.target.value }))} /></label>
+                          onChange={event => {
+                            const value = event.target.value;
+                            if (gasInputPatterns[unit].test(value)) setGasInputs(current => ({ ...current, [name]: value }));
+                          }} /></label>
                       ))}
                     </div>
                     <p className="field-help">A custom verification gas limit must be at least {verificationGasFloor.toLocaleString("en-US")}.</p>

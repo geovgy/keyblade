@@ -3,6 +3,11 @@ import type { UserOperation } from "viem/account-abstraction";
 
 export const DEFAULT_VERIFICATION_GAS_FLOOR = 3_000_000n;
 
+export const gasInputPatterns = {
+  gas: /^\d*$/,
+  gwei: /^\d*(?:\.\d{0,9})?$/,
+};
+
 export const userOperationGasFields = [
   { name: "callGasLimit", label: "Call gas limit", unit: "gas", bits: 128n },
   { name: "verificationGasLimit", label: "Verification gas limit", unit: "gas", bits: 128n },
@@ -34,11 +39,11 @@ export function parseGasOverrides(inputs: GasInputs, verificationGasFloor: bigin
     const value = inputs[name]?.trim();
     if (!value) continue;
     if (unit === "gwei") {
-      if (!/^(?:\d+(?:\.\d{0,9})?|\.\d{1,9})$/.test(value))
+      if (value === "." || !gasInputPatterns.gwei.test(value))
         throw new Error(`${label} must be a decimal amount in gwei with up to 9 decimal places.`);
       overrides[name] = parseGwei(value);
     } else {
-      if (!/^\d+$/.test(value)) throw new Error(`${label} must be a whole number.`);
+      if (!gasInputPatterns.gas.test(value)) throw new Error(`${label} must be a whole number.`);
       overrides[name] = BigInt(value);
     }
   }
