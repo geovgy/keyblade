@@ -1,4 +1,5 @@
 import { isAddress, zeroAddress, type Address } from "viem";
+import { DEFAULT_VERIFICATION_GAS_FLOOR } from "./user-operation-gas";
 
 const env = import.meta.env;
 function chainId(key: string): number | undefined {
@@ -88,6 +89,6 @@ if (
 if (
   env.VITE_TRANSFER_VERIFICATION_GAS_LIMIT?.trim() &&
   (config.transferVerificationGasLimit === undefined ||
-    config.transferVerificationGasLimit < (config.verificationGasFloor ?? 3_000_000n))
+    config.transferVerificationGasLimit < (config.verificationGasFloor ?? DEFAULT_VERIFICATION_GAS_FLOOR))
 )
   missingConfig.push("VITE_TRANSFER_VERIFICATION_GAS_LIMIT at least as high as the verification gas floor");

@@ -17,6 +17,7 @@ import {
 } from "viem/account-abstraction";
 import { poseidon2Hash } from "@zkpassport/poseidon2";
 import { accountAbi, accountFactoryAbi, honkSignatureParameters } from "./abi";
+import { DEFAULT_VERIFICATION_GAS_FLOOR, validateGasOverrides, type GasOverrides } from "./user-operation-gas";
 export type AARecord = {
   id: string;
   blinding: string;
@@ -128,14 +129,14 @@ export async function authorizeOperation(input: {
   operation: Operation;
   chainId: number;
   entryPoint: Address;
-  finalize: (operation: Operation) => Promise<Operation>;
+  finalize?: (operation: Operation) => Promise<Operation>;
   authorize: (context: {
     userOpHash: Hex;
     typedData: ReturnType<typeof getUserOperationTypedData>;
     operation: Readonly<Operation>;
   }) => Promise<HonkSignature>;
 }): Promise<{ operation: Operation; userOpHash: Hex }> {
-  const finalized = await input.finalize({ ...input.operation });
+  const finalized = input.finalize ? await input.finalize({ ...input.operation }) : input.operation;
   const operation = Object.freeze({ ...finalized });
   const userOpHash = getUserOperationHash({
     userOperation: operation,
@@ -249,13 +250,16 @@ export type AAClients = ReturnType<typeof createAAClients>;
 export type AuthorizationContext = Parameters<
   Parameters<typeof authorizeOperation>[0]["authorize"]
 >[0];
-export type ExecuteRequest = AccountExecution & {
+type EstimateRequest = AccountExecution & {
   record: AARecord;
   ownerLeaf: KeystoreLeafRecord;
   rootsHash: bigint;
   permission?: Hex;
   sponsor?: boolean;
   paymasterContext?: unknown;
+  gasOverrides?: GasOverrides;
+};
+export type ExecuteRequest = EstimateRequest & {
   authorize: (
     context: AuthorizationContext & { stage: "final" },
   ) => Promise<HonkSignature>;
@@ -271,6 +275,11 @@ function zeroByteGrowth(before: Hex, after: Hex): number {
     )
       count++;
   return count;
+}
+function gasOverride(value: bigint | undefined, minimum: bigint, label: string): bigint {
+  if (value !== undefined && value < minimum)
+    throw new Error(`${label} must be at least ${minimum.toLocaleString("en-US")} for this transaction.`);
+  return value ?? minimum;
 }
 // ERC-7677 responses also contain display/control metadata. Only these fields
 // belong to a v0.8 UserOperation; never let an RPC response replace its intent.
@@ -313,13 +322,14 @@ export function createAAService(
   config: AAServiceConfig,
   clients: AAClients = createAAClients(config),
 ) {
-  const verificationGasFloor = config.verificationGasFloor ?? 3_000_000n;
+  const verificationGasFloor = config.verificationGasFloor ?? DEFAULT_VERIFICATION_GAS_FLOOR;
   if (verificationGasFloor <= 0n || verificationGasFloor >= 1n << 128n)
     throw new Error("Invalid verification gas floor");
   const transferVerificationGasLimit = config.transferVerificationGasLimit;
   if (transferVerificationGasLimit !== undefined &&
       (transferVerificationGasLimit < verificationGasFloor || transferVerificationGasLimit >= 1n << 128n))
     throw new Error("Invalid ETH transfer verification gas limit");
+  const getFeeQuote = async () => (await clients.pimlico.getUserOperationGasPrice()).fast;
   async function createRecord(keystoreAccount: string, factoryNonce = 0n) {
     if ((await clients.public.getChainId()) !== config.chain.id)
       throw new Error("Execution chain mismatch");
@@ -370,10 +380,12 @@ export function createAAService(
         actual,
       );
   }
-  async function prepare(
-    request: ExecuteRequest,
+  async function estimate(
+    request: EstimateRequest,
     original?: Readonly<Operation>,
-  ) {
+  ): Promise<Operation> {
+    const overrides = { ...request.gasOverrides };
+    validateGasOverrides(overrides, verificationGasFloor);
     const r = request.record;
     const callData = accountExecutionData(request);
     const transferTarget = !("batch" in request) && request.value > 0n && request.data === "0x" &&
@@ -510,24 +522,14 @@ export function createAAService(
       nullifier: `0x${"01".repeat(32)}`,
       proof: dummyProof,
     });
-    const prove = async (ctx: AuthorizationContext) => {
-      const signature = await request.authorize({ ...ctx, stage: "final" });
-      const length = (signature.proof.length - 2) / 2;
-      if (
-        !/^0x(?:[0-9a-fA-F]{2})+$/.test(signature.proof) ||
-        length !== ACCOUNT_PROOF_BYTE_LENGTH ||
-        signature.isOwner !== isOwner ||
-        signature.permission.toLowerCase() !== permission.toLowerCase() ||
-        signature.rootsHash !== template.rootsHash ||
-        !/^0x[0-9a-fA-F]{64}$/.test(signature.nullifier)
-      )
-        throw new Error("Authorization differs from expected shape or inputs");
-      return signature;
-    };
     const nonce = await readNonce(r.aaAddress);
     if (original) assertNonce(original, nonce);
-    const fees = (await clients.pimlico.getUserOperationGasPrice()).fast;
-    const operation: Operation = {
+    const fees = await getFeeQuote();
+    const maxPriorityFeePerGas = overrides.maxPriorityFeePerGas ?? fees.maxPriorityFeePerGas;
+    const maxFeePerGas = overrides.maxFeePerGas ??
+      (fees.maxFeePerGas > maxPriorityFeePerGas ? fees.maxFeePerGas : maxPriorityFeePerGas);
+    validateGasOverrides({ maxFeePerGas, maxPriorityFeePerGas }, verificationGasFloor);
+    let op: Operation = {
       sender: r.aaAddress,
       nonce,
       callData,
@@ -535,125 +537,135 @@ export function createAAService(
       callGasLimit: 0n,
       verificationGasLimit: 0n,
       preVerificationGas: 0n,
-      ...fees,
+      maxFeePerGas,
+      maxPriorityFeePerGas,
       ...(!deployed
         ? { factory: config.factory, factoryData: factoryData(r) }
         : {}),
     };
+
+    let sponsorshipIsFinal = false;
+    if (request.sponsor) {
+      const stubData = await clients.pimlico.getPaymasterStubData({
+        ...op,
+        chainId: config.chain.id,
+        entryPointAddress: config.entryPoint,
+        context: request.paymasterContext,
+      });
+      op = { ...op, ...paymasterFields(stubData) };
+      sponsorshipIsFinal = stubData.isFinal === true;
+    }
+
+    // EntryPoint prefunds the probe using its starting limits. Use smaller
+    // defaults for plain ETH transfers and probe within any user-supplied limits.
+    const transferCandidate = transferVerificationGasLimit !== undefined && !op.paymaster && transferTarget;
+    const recipientCode = transferCandidate
+      ? await clients.public.getCode({ address: transferCandidate })
+      : undefined;
+    const plainTransfer = transferCandidate && (!recipientCode || recipientCode === "0x");
+    const gas = await clients.bundler.estimateUserOperationGas({
+      ...op,
+      callGasLimit: overrides.callGasLimit ?? (plainTransfer ? 75_000n : undefined),
+      verificationGasLimit: overrides.verificationGasLimit ?? (plainTransfer ? transferVerificationGasLimit : undefined),
+      preVerificationGas: undefined,
+      entryPointAddress: config.entryPoint,
+    });
+    // A dummy proof may fail verification early, so keep the configured floor.
+    const verificationMinimum = gas.verificationGasLimit > verificationGasFloor
+      ? gas.verificationGasLimit : verificationGasFloor;
+    const callGasLimit = gasOverride(overrides.callGasLimit, gas.callGasLimit, "Call gas limit");
+    const verificationGasLimit = gasOverride(overrides.verificationGasLimit, verificationMinimum, "Verification gas limit");
+    // Reserve for additional nonzero bytes in the limits and overhead words.
+    const growingBytes =
+      zeroByteGrowth(toHex(gas.callGasLimit, { size: 16 }), toHex(callGasLimit, { size: 16 })) +
+      zeroByteGrowth(toHex(gas.verificationGasLimit, { size: 16 }), toHex(verificationGasLimit, { size: 16 })) + 32;
+    let overheadMinimum = gas.preVerificationGas + BigInt(growingBytes * 40);
+    op = {
+      ...op,
+      ...gas,
+      callGasLimit,
+      verificationGasLimit,
+      preVerificationGas: gasOverride(overrides.preVerificationGas, overheadMinimum, "Pre-verification gas"),
+    };
+    if (request.sponsor) {
+      if (!sponsorshipIsFinal)
+        op = {
+          ...op,
+          ...paymasterFields(
+            await clients.pimlico.getPaymasterData({
+              ...op,
+              chainId: config.chain.id,
+              entryPointAddress: config.entryPoint,
+              context: request.paymasterContext,
+            }),
+          ),
+        };
+      // Final sponsorship data can change calldata cost. Recheck the chosen fields.
+      if (
+        op.paymasterVerificationGasLimit === undefined ||
+        op.paymasterPostOpGasLimit === undefined
+      )
+        throw new Error("Paymaster returned incomplete gas limits");
+      const checked = await clients.bundler.estimateUserOperationGas({
+        ...op,
+        entryPointAddress: config.entryPoint,
+      });
+      if (
+        checked.preVerificationGas > op.preVerificationGas ||
+        checked.callGasLimit > op.callGasLimit ||
+        checked.verificationGasLimit > op.verificationGasLimit ||
+        (checked.paymasterVerificationGasLimit ?? 0n) > op.paymasterVerificationGasLimit ||
+        (checked.paymasterPostOpGasLimit ?? 0n) > op.paymasterPostOpGasLimit
+      )
+        throw new Error("Final sponsorship gas is insufficient; request a fresh sponsorship");
+      return op;
+    }
+    if (!config.composerFeeQuotes) return op;
+    const quote = await clients.bundler.request({
+      method: "eez_getUserOperationFeeQuote",
+      params: [formatUserOperationRequest(op), config.entryPoint],
+    });
+    const quotedCap = BigInt(quote.maxFeePerGas);
+    const quotedTip = BigInt(quote.maxPriorityFeePerGas);
+    if (quotedTip < 0n || quotedCap <= 0n || quotedTip > quotedCap || quotedCap >= 1n << 120n)
+      throw new Error("Bundler returned invalid composer fee caps");
+    if ((overrides.maxFeePerGas !== undefined && overrides.maxFeePerGas < quotedCap) ||
+        (overrides.maxPriorityFeePerGas !== undefined && overrides.maxPriorityFeePerGas < quotedTip))
+      throw new Error("Custom fees are below the current bundler quote. Increase them or leave them blank.");
+    const finalTip = quotedTip > op.maxPriorityFeePerGas ? quotedTip : op.maxPriorityFeePerGas;
+    const finalCap = quotedCap > op.maxFeePerGas ? quotedCap : op.maxFeePerGas;
+    if (finalCap === op.maxFeePerGas && finalTip === op.maxPriorityFeePerGas) return op;
+    // Reserve for the fee word and the overhead word it changes.
+    overheadMinimum += 64n * 40n;
+    return {
+      ...op,
+      maxFeePerGas: finalCap,
+      maxPriorityFeePerGas: finalTip,
+      preVerificationGas: gasOverride(overrides.preVerificationGas, overheadMinimum, "Pre-verification gas"),
+    };
+  }
+
+  async function prepare(request: ExecuteRequest, original?: Readonly<Operation>) {
+    const { permission = "0x", rootsHash, ownerLeaf, authorize } = request;
+    const isOwner = ownerLeaf.keystore.signer.is_owner;
+    const operation = await estimate(request, original);
     return authorizeOperation({
       chainId: config.chain.id,
       entryPoint: config.entryPoint,
-      authorize: prove,
       operation,
-      finalize: async (op) => {
-        let sponsorshipIsFinal = false;
-        if (request.sponsor) {
-          const stubData = await clients.pimlico.getPaymasterStubData({
-            ...op,
-            chainId: config.chain.id,
-            entryPointAddress: config.entryPoint,
-            context: request.paymasterContext,
-          });
-          op = { ...op, ...paymasterFields(stubData) };
-          sponsorshipIsFinal = stubData.isFinal === true;
-        }
-        // Empty-data ETH transfers to ordinary addresses do not need a multi-million
-        // gas execution probe. EntryPoint prefunds against the probe's starting limits.
-        const transferCandidate = transferVerificationGasLimit !== undefined && !op.paymaster && transferTarget;
-        const recipientCode = transferCandidate
-          ? await clients.public.getCode({ address: transferCandidate })
-          : undefined;
-        const plainTransfer = transferCandidate && (!recipientCode || recipientCode === "0x");
-        const estimateInput = {
-          ...op,
-          callGasLimit: plainTransfer ? 75_000n : undefined,
-          verificationGasLimit: plainTransfer ? transferVerificationGasLimit : undefined,
-          preVerificationGas: undefined,
-        };
-        const gas = await clients.bundler.estimateUserOperationGas({
-          ...estimateInput,
-          entryPointAddress: config.entryPoint,
-        });
-        // The dummy proof can fail verification early, so the estimate is a lower bound.
-        // This deployment-tuned floor must fit the bundler's MAX_VERIFICATION_GAS;
-        // the unchanged, genuinely signed handleOps preflight remains authoritative.
-        const verificationGasLimit =
-          gas.verificationGasLimit > verificationGasFloor
-            ? gas.verificationGasLimit
-            : verificationGasFloor;
-        // The dummy proof and nullifier are already all nonzero. Cover only the
-        // changed verification cap and the 32-byte overhead word affected by
-        // adding this reserve. Forty gas/byte bounds EIP-7623.
-        const growingBytes =
-          zeroByteGrowth(
-            toHex(gas.verificationGasLimit, { size: 16 }),
-            toHex(verificationGasLimit, { size: 16 }),
-          ) +
-          32;
-        op = {
-          ...op,
-          ...gas,
-          verificationGasLimit,
-          preVerificationGas:
-            gas.preVerificationGas + BigInt(growingBytes * 40),
-        };
-        if (request.sponsor && !sponsorshipIsFinal)
-          op = {
-            ...op,
-            ...paymasterFields(
-              await clients.pimlico.getPaymasterData({
-                ...op,
-                chainId: config.chain.id,
-                entryPointAddress: config.entryPoint,
-                context: request.paymasterContext,
-              }),
-            ),
-          };
-        // Final sponsorship data may change calldata cost. Check it without changing signed paymaster fields.
-        if (request.sponsor) {
-          if (
-            op.paymasterVerificationGasLimit === undefined ||
-            op.paymasterPostOpGasLimit === undefined
-          )
-            throw new Error("Paymaster returned incomplete gas limits");
-          const checked = await clients.bundler.estimateUserOperationGas({
-            ...op,
-            entryPointAddress: config.entryPoint,
-          });
-          if (
-            checked.preVerificationGas > op.preVerificationGas ||
-            checked.callGasLimit > op.callGasLimit ||
-            checked.verificationGasLimit > op.verificationGasLimit ||
-            (checked.paymasterVerificationGasLimit ?? 0n) >
-              (op.paymasterVerificationGasLimit ?? 0n) ||
-            (checked.paymasterPostOpGasLimit ?? 0n) >
-              (op.paymasterPostOpGasLimit ?? 0n)
-          )
-            throw new Error(
-              "Final sponsorship gas is insufficient; request a fresh sponsorship",
-            );
-        }
-        if (!config.composerFeeQuotes || request.sponsor) return op;
-        // Quote the cross-chain authorization call with the dummy proof before signing.
-        const quote = await clients.bundler.request({
-          method: "eez_getUserOperationFeeQuote",
-          params: [formatUserOperationRequest(op), config.entryPoint],
-        });
-        const quotedCap = BigInt(quote.maxFeePerGas);
-        const quotedTip = BigInt(quote.maxPriorityFeePerGas);
-        if (quotedTip < 0n || quotedCap <= 0n || quotedTip > quotedCap || quotedCap >= 1n << 120n)
-          throw new Error("Bundler returned invalid composer fee caps");
-        const maxFeePerGas = quotedCap > op.maxFeePerGas ? quotedCap : op.maxFeePerGas;
-        const maxPriorityFeePerGas = quotedTip > op.maxPriorityFeePerGas ? quotedTip : op.maxPriorityFeePerGas;
-        if (maxFeePerGas === op.maxFeePerGas && maxPriorityFeePerGas === op.maxPriorityFeePerGas)
-          return op;
-        // Reserve for the 32-byte fee word and the overhead word it changes.
-        return {
-          ...op,
-          maxFeePerGas,
-          maxPriorityFeePerGas,
-          preVerificationGas: op.preVerificationGas + 64n * 40n,
-        };
+      authorize: async (context) => {
+        const signature = await authorize({ ...context, stage: "final" });
+        const length = (signature.proof.length - 2) / 2;
+        if (
+          !/^0x(?:[0-9a-fA-F]{2})+$/.test(signature.proof) ||
+          length !== ACCOUNT_PROOF_BYTE_LENGTH ||
+          signature.isOwner !== isOwner ||
+          signature.permission.toLowerCase() !== permission.toLowerCase() ||
+          signature.rootsHash !== rootsHash ||
+          !/^0x[0-9a-fA-F]{64}$/.test(signature.nullifier)
+        )
+          throw new Error("Authorization differs from expected shape or inputs");
+        return signature;
       },
     });
   }
@@ -753,6 +765,7 @@ export function createAAService(
   }
   return {
     createRecord,
+    getFeeQuote,
     prepare: (request: ExecuteRequest) => prepare(request),
     reprepare,
     receipt,

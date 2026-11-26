@@ -170,6 +170,9 @@ select {
 .transaction-options { border-top: 1px solid #dfdad1; border-bottom: 1px solid #dfdad1; padding: 15px 0; font-size: 12px; color: #655334; }
 .transaction-options summary { cursor: pointer; }
 .transaction-options-content { display: grid; gap: 15px; padding-top: 18px; }
+.transaction-options-content .field-help { margin: 0; }
+.gas-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr)); gap: 12px; }
+.gas-fields input { font-variant-numeric: tabular-nums; }
 .sponsor-option { display: flex; align-items: center; }
 .builder-submit { display: flex; justify-content: space-between; align-items: center; gap: 20px; }
 .builder-submit p { font-size: 11px; margin: 0; max-width: 230px; }

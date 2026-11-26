@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { skipToken, useQuery } from "@tanstack/react-query";
 import { useAccount } from "wagmi";
 import { ArrowUpRight, Check, ChevronRight, Copy, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, Wallet } from "lucide-react";
 import { errorText } from "../lib/errors";
-import { formatEther, isAddress, maxUint256, parseEther, toHex, type Hex } from "viem";
+import { formatEther, formatGwei, isAddress, maxUint256, parseEther, toHex, type Hex } from "viem";
 import { config } from "../lib/config";
 import { executionChain } from "../lib/wallet";
 import { accountExecutionData, type AccountExecution } from "../lib/aa";
@@ -13,6 +14,7 @@ import { readRecovery } from "../lib/storage";
 import { credentialForSigner, isPasskeySigner } from "../lib/passkey";
 import { decodeSignerPermission, matchesPermissionCalldata, signerPermissionHash } from "../lib/signer-permission";
 import { stealthAccountName } from "../lib/stealth-accounts";
+import { DEFAULT_VERIFICATION_GAS_FLOOR, parseGasOverrides, userOperationGasFields, type GasInputs, type GasOverrides } from "../lib/user-operation-gas";
 import { inspectWitnesses } from "../hooks/witnesses";
 import { useAccounts } from "../hooks/useAccounts";
 import { useAccountBalances } from "../hooks/useAccountBalances";
@@ -25,6 +27,7 @@ const shortAddress = (address: string) => `${address.slice(0, 8)}…${address.sl
 const signerAddress = (address: string) => toHex(BigInt(address), { size: 20 });
 const validBytes = (value: string) => /^0x([\da-f]{2})*$/i.test(value);
 const emptyCall = { target: "", amount: "0", data: "0x" };
+const verificationGasFloor = config.verificationGasFloor ?? DEFAULT_VERIFICATION_GAS_FLOOR;
 type CallFields = typeof emptyCall & { id: number };
 
 function buildExecution(fields: CallFields[]): AccountExecution | undefined {
@@ -57,12 +60,30 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   const [expandedCallId, setExpandedCallId] = useState<number>();
   const callFieldsId = useId();
   const nextCallId = useRef(1);
-  const [manualPermission, setManualPermission] = useState<{ signer: string; value: string }>();
+  const [gasInputs, setGasInputs] = useState<GasInputs>({});
+  const [gasOptionsOpen, setGasOptionsOpen] = useState(false);
   const [sponsor, setSponsor] = useState(false);
   const [stageAccountId, setStageAccountId] = useState("");
   const [copied, setCopied] = useState("");
   const [copyError, setCopyError] = useState("");
   const record = accounts.accounts.find(a => a.id === accountId) ?? accounts.accounts[0];
+  const feeQuote = useQuery({
+    queryKey: ["user-operation-fees", config.executionChainId, config.pimlicoUrl],
+    queryFn: accounts.getFeeQuote ?? skipToken,
+    enabled: gasOptionsOpen && !!record,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const gasPlaceholders: GasInputs = {
+    callGasLimit: "210000",
+    verificationGasLimit: "500000",
+    preVerificationGas: "450000",
+    ...(feeQuote.data && {
+      maxFeePerGas: formatGwei(feeQuote.data.maxFeePerGas),
+      maxPriorityFeePerGas: formatGwei(feeQuote.data.maxPriorityFeePerGas),
+    }),
+  };
   const selectedIndex = accounts.accounts.findIndex(account => account.id === record?.id);
   const selectedBalance = balances[selectedIndex];
   const recovery = readRecovery(scope);
@@ -76,10 +97,9 @@ export function AccountsPanel({ scope, identity, snapshot }: {
     leaves.find(l => connected && BigInt(l.keystore.signer.address) === BigInt(connected)) ?? leaves[0];
   const selectedLeafId = leaf ? `${leaf.epoch}:${leaf.leafIndex}` : "";
   const permissionHash = leaf ? BigInt(leaf.keystore.signer.permission_hash) : 0n;
-  const registeredPermission = recovery.permissions?.[String(permissionHash)];
-  const permission = manualPermission?.signer === selectedLeafId ? manualPermission.value.replace(/^0X/, "0x") : registeredPermission ?? "0x";
+  const permission = recovery.permissions?.[String(permissionHash)] ?? "0x";
   const validPermission = !!leaf && (leaf.keystore.signer.is_owner || permission !== "0x") && validBytes(permission) &&
-    signerPermissionHash(permission as Hex) === permissionHash;
+    signerPermissionHash(permission) === permissionHash;
   const pending = record ? accounts.pending.filter(p =>
     p.operation.sender.toLowerCase() === record.aaAddress.toLowerCase()) : [];
   const busy = accounts.execute.isPending || accounts.retry.isPending || accounts.refresh.isPending;
@@ -97,10 +117,14 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   const batch = calls.length > 1;
   let permissionMatchesCall = true;
   if (execution && leaf && !leaf.keystore.signer.is_owner && validPermission) {
-    try { permissionMatchesCall = matchesPermissionCalldata(decodeSignerPermission(permission as Hex).callData, accountExecutionData(execution)); }
+    try { permissionMatchesCall = matchesPermissionCalldata(decodeSignerPermission(permission).callData, accountExecutionData(execution)); }
     catch { permissionMatchesCall = false; }
   }
-  const valid = !!execution && canSign && validPermission && permissionMatchesCall;
+  let gasOverrides: GasOverrides | undefined;
+  let gasError = "";
+  try { gasOverrides = parseGasOverrides(gasInputs, verificationGasFloor); }
+  catch (error) { gasError = errorText(error); }
+  const valid = !!execution && canSign && validPermission && permissionMatchesCall && !!gasOverrides;
 
   function updateCall(id: number, field: keyof typeof emptyCall, value: string) {
     setCalls(current => current.map(call => call.id === id ? { ...call, [field]: value } : call));
@@ -120,7 +144,7 @@ export function AccountsPanel({ scope, identity, snapshot }: {
   function selectAccount(id: string) {
     setAccountId(id);
     setRenaming(false);
-    setCalls([{ id: 0, ...emptyCall }]); setExpandedCallId(undefined); setManualPermission(undefined);
+    setCalls([{ id: 0, ...emptyCall }]); setExpandedCallId(undefined); setGasInputs({});
     setSponsor(false); setCopyError("");
     accounts.execute.reset(); accounts.retry.reset(); accounts.refresh.reset();
   }
@@ -208,7 +232,7 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                 <label>
                   <span className="field-label"><ShieldCheck size={15} aria-hidden="true" />Registered signer
                     <span className="field-label-note">{leaves.length} active</span></span>
-                  <select value={selectedLeafId} onChange={event => { setLeafId(event.target.value); setAuthMode(""); setManualPermission(undefined); }} disabled={busy || !leaves.length}>
+                  <select value={selectedLeafId} onChange={event => { setLeafId(event.target.value); setAuthMode(""); }} disabled={busy || !leaves.length}>
                     {!leaves.length && <option value="">{snapshot ? "No active signer available" : "Loading signers…"}</option>}
                     {leaves.map(l => <option key={`${l.epoch}:${l.leafIndex}`} value={`${l.epoch}:${l.leafIndex}`}>
                       {signerAddress(l.keystore.signer.address)} · {isPasskeySigner(l.keystore.signer) ? "Passkey" : "Wallet"} · {l.keystore.signer.is_owner ? "Owner" : "Limited access"}
@@ -252,21 +276,31 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                     {batch && <p className="field-help">Calls run in order. If one fails, the batch reverts.</p>}
                   </div>
                 </div>
-                {leaf && !validPermission && <p className="field-help signer-help">{permissionHash === 0n && !leaf.keystore.signer.is_owner ? "This signer has no execution permission." : "Enter this signer’s registered permission under Permissions & gas options."}</p>}
+                {leaf && !validPermission && <p className="field-help signer-help">{permissionHash === 0n && !leaf.keystore.signer.is_owner ? "This signer has no execution permission." : "Import a recovery file containing this signer’s permission or update its limits in Settings."}</p>}
                 {!permissionMatchesCall && <p role="alert" className="field-help signer-help">This signer’s permission doesn’t match the {batch ? "batch" : "transaction"} calldata.</p>}
-                <details className="transaction-options">
-                  <summary>Permissions &amp; gas options</summary>
+                <details className="transaction-options" onToggle={event => setGasOptionsOpen(event.currentTarget.open)}>
+                  <summary>Gas limits (optional)</summary>
                   <div className="transaction-options-content">
-                    <label>Encoded permission<Input value={permission} disabled={busy} onChange={e => setManualPermission({ signer: selectedLeafId, value: e.target.value })} /></label>
-                    <p className="field-help">{registeredPermission ? "Loaded from your signer’s recovery data." : "Use 0x for an unrestricted owner. For a signer with account limits, enter its registered permission."}</p>
+                    <p className="field-help">Gas limits are automatic. Advanced users can enter optional overrides below.</p>
                     {config.sponsorshipEnabled && <label className="sponsor-option"><input type="checkbox" checked={sponsor} disabled={busy} onChange={e => setSponsor(e.target.checked)} />Request gas sponsorship</label>}
+                    <div className="gas-fields">
+                      {userOperationGasFields.map(({ name, label, unit }) => (
+                        <label key={name}>{label}{unit === "gwei" ? " (gwei)" : ""}<Input value={gasInputs[name] ?? ""}
+                          placeholder={gasPlaceholders[name]}
+                          inputMode={unit === "gwei" ? "decimal" : "numeric"} disabled={busy}
+                          onChange={event => setGasInputs(current => ({ ...current, [name]: event.target.value }))} /></label>
+                      ))}
+                    </div>
+                    <p className="field-help">A custom verification gas limit must be at least {verificationGasFloor.toLocaleString("en-US")}.</p>
+                    {feeQuote.isError && <p role="status" className="field-help">Fee quote unavailable.</p>}
                     <p className="field-help">{config.localDemo ? "Fund this account address using the local faucet before sending." : config.sponsorshipEnabled ? "Fund this account for gas unless sponsorship is available." : "Fund this account for gas before sending."}</p>
                   </div>
                 </details>
+                {gasError && <p role="alert" className="field-help">{gasError}</p>}
                 <div className="builder-submit">
                   <p>Approve one signature after gas estimation. Then the app generates your transaction proof.</p>
                   <Button disabled={!valid || busy || !snapshot || !!pending.length} onClick={() => {
-                    if (leaf && execution) { setStageAccountId(record.id); accounts.execute.mutate({ record, leaf, ...execution, permission: permission as Hex, sponsor, authMode: method }); }
+                    if (leaf && execution && gasOverrides) { setStageAccountId(record.id); accounts.execute.mutate({ record, leaf, ...execution, permission, sponsor, authMode: method, gasOverrides }); }
                   }}>{busy ? "Preparing transaction…" : batch ? "Prove & send batch" : "Prove & send"}<ArrowUpRight size={16} aria-hidden="true" /></Button>
                 </div>
                 {accounts.stage && stageAccountId === record.id && <div role="status" className="transaction-status">
@@ -280,9 +314,9 @@ export function AccountsPanel({ scope, identity, snapshot }: {
                   <strong>Pending transaction</strong><div className="mono">{p.userOpHash}</div>
                   {!busy && <>
                     <div className="row"><Button variant="outline" onClick={() => { setStageAccountId(record.id); accounts.retry.mutate(p); }}>Check / retry</Button>
-                      {leaf && canSign && validPermission && <Button variant="outline" onClick={() => {
+                      {leaf && canSign && validPermission && <Button variant="outline" disabled={!gasOverrides} onClick={() => {
                         setStageAccountId(record.id);
-                        accounts.refresh.mutate({ pending: p, leaf, sponsor, permission: permission as Hex, authMode: method });
+                        accounts.refresh.mutate({ pending: p, leaf, sponsor, permission, authMode: method, gasOverrides });
                       }}>Refresh proof</Button>}</div>
                     {leaf && canSign && validPermission && <p>A refreshed proof keeps the same transaction and nonce. Only one attempt can execute.</p>}
                   </>}

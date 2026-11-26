@@ -16,6 +16,7 @@ import { credentialForSigner } from "../lib/passkey";
 import { provePasskey } from "../lib/webauthn";
 import { Prover } from "../lib/prover";
 import { entryPointAbi } from "../lib/abi";
+import type { GasOverrides } from "../lib/user-operation-gas";
 import {
   createAAService,
   decodeAccountExecution,
@@ -51,6 +52,7 @@ type ExecutionInput = AccountExecution & {
   permission: Hex;
   sponsor: boolean;
   authMode?: "ecdsa" | "passkey";
+  gasOverrides?: GasOverrides;
 };
 
 export function useAccounts(
@@ -345,12 +347,14 @@ export function useAccounts(
       sponsor,
       permission,
       authMode,
+      gasOverrides,
     }: {
       pending: PendingOperation;
       leaf: KeystoreLeafRecord;
       sponsor: boolean;
       permission: Hex;
       authMode?: "ecdsa" | "passkey";
+      gasOverrides?: GasOverrides;
     }) => {
       if (!service || !config.executionChainId || !config.entryPoint)
         throw new Error("Execution configuration missing");
@@ -380,12 +384,14 @@ export function useAccounts(
         permission,
         sponsor,
         authMode,
+        gasOverrides,
       });
       setStage("Estimating gas…");
       return submit(await service.reprepare(restored, input));
     },
   });
   return {
+    getFeeQuote: service?.getFeeQuote,
     preload,
     create,
     rename: (account: SavedStealthAccount, nickname: string) => {

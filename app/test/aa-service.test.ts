@@ -1156,6 +1156,35 @@ test("composer fee increases are quoted with the dummy proof before the sole aut
   expect(signed).toHaveLength(1);
 });
 
+test.each([false, true])("manual gas overrides are finalized before authorization (sponsor=%s)", async (sponsor) => {
+  const f = fixture({ composerFeeQuotes: true });
+  const { input, signed } = request(f, await record(f), { sponsor });
+
+  const gasOverrides = {
+    callGasLimit: 80_000n,
+    verificationGasLimit: 3_500_000n,
+    preVerificationGas: 45_000n,
+    maxFeePerGas: 300n,
+    maxPriorityFeePerGas: 60n,
+  };
+  const prepared = await f.service.prepare({ ...input, gasOverrides });
+  expect(prepared.operation).toMatchObject(gasOverrides);
+  expect(signed).toHaveLength(1);
+  expect(signed[0].operation).toMatchObject(gasOverrides);
+  await f.service.send(prepared, async () => {});
+  expect(f.sent[0]).toMatchObject(Object.fromEntries(Object.entries(gasOverrides).map(([name, value]) => [name, toHex(value)])));
+});
+
+test("gas overrides below the transaction requirements fail before approval", async () => {
+  const f = fixture({ composerFeeQuotes: true });
+  const { input, signed } = request(f, await record(f));
+  await expect(f.service.prepare({ ...input, gasOverrides: { verificationGasLimit: 1n } })).rejects.toThrow("Verification gas limit must be at least");
+  await expect(f.service.prepare({ ...input, gasOverrides: { callGasLimit: 20_000n } })).rejects.toThrow("Call gas limit must be at least");
+  await expect(f.service.prepare({ ...input, gasOverrides: { preVerificationGas: 30_000n } })).rejects.toThrow("Pre-verification gas must be at least");
+  await expect(f.service.prepare({ ...input, gasOverrides: { maxFeePerGas: 150n } })).rejects.toThrow("below the current bundler quote");
+  expect(signed).toHaveLength(0);
+});
+
 test("an unavailable composer quote fails before asking for approval", async () => {
   const f = fixture({ composerFeeQuotes: true });
   f.state.failComposerQuote = true;
