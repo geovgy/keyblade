@@ -74,8 +74,12 @@ export default function App() {
   return (
     <div className="shell">
       <header className="app-header">
-        <a className="brand" href="/" onClick={event => navigate(event, "accounts")} aria-label="EEZ Keystore home">
-          <img className="brand-mark" src="/keystore.svg" alt="" /> <span>EEZ Keystore</span>
+        <a className="brand" href="/" onClick={event => navigate(event, "accounts")} aria-label="Keyblade home" aria-describedby="brand-description">
+          <img className="brand-mark" src="/keystore.svg" alt="" />
+          <span className="brand-text">
+            Keyblade
+            <small id="brand-description">Anonymous Keystore on EEZ</small>
+          </span>
         </a>
         <nav className="main-nav" aria-label="Main navigation">
           <a href="/" onClick={event => navigate(event, "accounts")} aria-current={page === "accounts" ? "page" : undefined}>

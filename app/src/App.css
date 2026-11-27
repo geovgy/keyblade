@@ -354,7 +354,9 @@ select {
 .app-header { height: 100px; gap: 32px; }
 .brand { display: inline-flex; align-items: center; gap: 12px; font-size: 25px; font-weight: 600; letter-spacing: -.035em; }
 .brand-mark { width: 43px; height: 43px; }
-.brand span { color: var(--foreground); }
+.brand-text { display: grid; gap: 3px; line-height: 1.15; }
+.brand .brand-text { color: var(--foreground); }
+.brand-text small { color: #716b61; font-size: 12px; font-weight: 400; letter-spacing: normal; }
 .main-nav { align-self: stretch; align-items: stretch; padding: 0; gap: 28px; border: 0; border-radius: 0; background: transparent; margin-right: auto; margin-left: 48px; }
 .main-nav a { position: relative; padding: 0 2px; border-radius: 0; font-weight: 500; color: #716b61; }
 .main-nav a[aria-current="page"] { background: transparent; box-shadow: none; color: #292d2b; }
