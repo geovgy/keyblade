@@ -42,3 +42,6 @@ circuits/circuits/**/out
 app/public/circuits/
 contracts/broadcast/
 contracts/cache/
+
+# Script
+deploy.sh
