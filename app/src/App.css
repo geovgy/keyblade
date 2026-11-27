@@ -363,7 +363,7 @@ select {
 .main-nav a[aria-current="page"]::after { content: ""; position: absolute; bottom: -1px; inset-inline: 0; height: 2px; background: #a17c3b; }
 .wallet-button { display: inline-flex; align-items: center; justify-content: center; gap: 20px; border: 1px solid #292d2b; border-radius: 5px; background: #292d2b; color: #fff; padding: 12px 17px; font-size: 13px; font-weight: 500; }
 .wallet-button:hover { background: #454a46; }
-main { flex: 1; padding: 62px 0 80px; }
+main { flex: 1; padding: 50px 0 80px; }
 .page-intro { align-items: center; margin-bottom: 36px; }
 .page-intro h1 { font-size: clamp(32px, 4vw, 44px); font-weight: 500; letter-spacing: -.035em; margin: 0 0 14px; }
 .page-intro p { color: #716b61; max-width: 540px; line-height: 1.7; }
@@ -404,6 +404,7 @@ main { flex: 1; padding: 62px 0 80px; }
 .eyebrow { display: none; }
 .builder-heading h3, .accounts-heading h2, .signers-heading h2 { font-weight: 500; }
 .notice { background: #f0e9d9; color: #66522e; border: 1px solid #dfd3ba; border-radius: 5px; }
+.demo-disclaimer { margin-top: 20px; line-height: 1.6; }
 footer { display: flex; align-items: center; justify-content: space-between; gap: 20px; font-size: 11px; color: #716b61; padding: 25px 0; }
 .footer-divider { color: #a17c3b; padding: 0 10px; }
 .utility-panel > summary { font-size: 16px; font-weight: 500; }
@@ -417,7 +418,7 @@ footer { display: flex; align-items: center; justify-content: space-between; gap
   .wallet-button { padding: 10px 12px; gap: 10px; font-size: 12px; }
   .main-nav { margin: 0; gap: 24px; height: 48px; }
   .main-nav a { flex: none; padding: 0 2px; }
-  main { padding: 36px 0 50px; }
+  main { padding: 24px 0 50px; }
   .page-intro { align-items: flex-start; }
   .onboarding-panel { padding: 22px 20px; }
   .onboarding-heading h2 { font-size: 21px; }

@@ -93,6 +93,12 @@ export default function App() {
           <button type="button" className="wallet-button" onClick={show}>{isConnected ? truncatedAddress : "Connect wallet"}<ArrowUpRight size={15} aria-hidden="true" /></button>
         )}</ConnectKitButton.Custom></div>
       </header>
+      <aside className="notice demo-disclaimer" aria-label="Demo disclaimer">
+        Keyblade is a proof of concept for a privacy-preserving cross-chain keystore on EEZ devnet (Ethereum mainnet and RollupX).{" "}
+        You can manage signing permissions on RollupX and use zero-knowledge proofs to authorize transactions from stealth accounts on Ethereum without revealing the signer's address.{" "}
+        <strong>The code has not been audited.</strong>{" "}
+        Use only funds you can afford to lose. We recommend using no more than $10–$20 worth of ETH.
+      </aside>
       <main>
         <div className="intro page-intro">
           <div>
